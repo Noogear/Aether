@@ -12,13 +12,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-/** 同一份挂牌快照同时供物品说明与确认页使用，冻结金额和本次到手额分开显示。 */
-record ListingText(MessageBundle text, Listing row, CurrencySpec currency) {
-    static long minimum(Listing listing) {
-        long current = listing.position().reserved();
-        return Math.max(listing.terms().price(), current == Long.MAX_VALUE ? current : current + 1);
-    }
-
+/** 同一份挂牌快照同时供物品说明与确认页使用，冻结金额、上架手续费和本次到手额分开显示。 */
+record ListingText(MessageBundle text, Listing row, CurrencySpec currency, long listingFee, long antiSnipeSeconds) {
     List<Component> lines() {
         var terms = row.terms();
         var pos = row.position();
@@ -44,20 +39,31 @@ record ListingText(MessageBundle text, Listing row, CurrencySpec currency) {
             lines.add(text.render("order-amount", amount, money(gross), money(gross - row.terms().tax(gross))));
         } else if (dialog.equals("bid") || dialog.equals("buyout")) {
             lines.add(text.render("your-bid", money(amount)));
+        } else if (dialog.equals("list_lot") && listingFee > 0) {
+            lines.add(text.render("listing-fee", money(listingFee)));
         }
-        lines.add(text.render("effect-" + dialog));
+        if (dialog.equals("bid")) {
+            lines.add(antiSnipeSeconds > 0 ? text.render("effect-bid", antiSnipeSeconds) : text.render("effect-bid-fixed"));
+        } else {
+            lines.add(text.render("effect-" + dialog));
+        }
         return Component.join(JoinConfiguration.newlines(), lines);
     }
 
     Component action(String dialog, long amount) {
         var t = row.terms();
+        if (dialog.equals("place_order")) {
+            return text.render("accept-place_order", money(Math.multiplyExact(t.price(), t.quantity())));
+        }
+        if (dialog.equals("list_lot")) {
+            return listingFee > 0 ? text.render("accept-list_lot_fee", money(listingFee)) : text.render("accept-list_lot");
+        }
         return switch (dialog) {
             case "bid", "buyout" -> text.render("accept-" + dialog, money(amount));
             case "fill" -> {
                 long gross = Math.multiplyExact(amount, t.price());
                 yield text.render("accept-fill", money(gross - t.tax(gross)));
             }
-            case "place_order" -> text.render("accept-place_order", money(Math.multiplyExact(t.price(), t.quantity())));
             default -> text.render("accept-" + dialog);
         };
     }

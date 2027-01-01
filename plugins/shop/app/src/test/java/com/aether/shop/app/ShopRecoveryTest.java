@@ -9,12 +9,13 @@ import com.aether.shop.api.MarketQuote;
 import com.aether.shop.api.MarketQuote.FundingMode;
 import com.aether.shop.api.MarketQuote.Side;
 import com.aether.shop.api.PreTradeEvent;
+import com.aether.shop.api.ShopAccess;
 import com.aether.shop.api.ShopEscrow;
-import com.aether.shop.api.ShopEscrow.Entry;
-import com.aether.shop.api.ShopEscrow.Kind;
 import com.aether.shop.api.ShopEscrow.Account;
+import com.aether.shop.api.ShopEscrow.Entry;
 import com.aether.shop.app.ShopIntent.Order;
 import com.aether.shop.app.ShopIntent.Phase;
+import com.aether.shop.domain.TradePrice;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -33,9 +34,9 @@ final class ShopRecoveryTest extends ShopFixture {
         assertThrows(IllegalArgumentException.class, () -> ShopRewards.RULE.decodeOrThrow(
                 YamlLoader.parseString("action: 'console: say hello'")));
         var purchase = order(Side.BUY);
-        var withRewards = new Order(purchase.quote(), null, purchase.resources(), purchase.payload(), null,
+        var withRewards = new Order(purchase.quote(), null, purchase.resources(), purchase.sample(), null,
                 List.of(rule, new ShopRewards.Rule(rule.command(), true)), TxChannel.SHOP);
-        var paid = shop.trade(withRewards, () -> CompletableFuture.completedFuture(true)).join();
+        var paid = shop.trade(withRewards, null, () -> CompletableFuture.completedFuture(true)).join();
         assertTrue(ShopRewards.next(journal.pool()).isEmpty());
         assertTrue(shop.claim(player, paid.ids().delivery(), _ -> CompletableFuture.completedFuture(true)).join());
         var tasks = ShopRewards.next(journal.pool());
@@ -81,7 +82,7 @@ final class ShopRecoveryTest extends ShopFixture {
                 BEGIN SELECT RAISE(ABORT,'interrupted delivery'); END
                 """));
         var order = order(Side.BUY);
-        assertThrows(CompletionException.class, () -> shop.trade(order, () -> CompletableFuture.completedFuture(true)).join());
+        assertThrows(CompletionException.class, () -> shop.trade(order, null, () -> CompletableFuture.completedFuture(true)).join());
         var pending = journal.load(order.quote().operation());
         assertEquals(Phase.PENDING_RECONCILE, pending.phase());
         assertNotNull(ledger.durableReceipt(pending.ids().tx()).join());
@@ -100,7 +101,7 @@ final class ShopRecoveryTest extends ShopFixture {
     }
 
     @Test void lostDeliveryAcknowledgementCannotReissueOrRefundWithoutReview() {
-        var paid = shop.trade(order(Side.BUY), () -> CompletableFuture.completedFuture(true)).join();
+        var paid = shop.trade(order(Side.BUY), null, () -> CompletableFuture.completedFuture(true)).join();
         var item = paid.ids().delivery();
         assertTrue(journal.items().transition(item, State.READY, State.GIVING, "owner").join());
         restart();
@@ -120,7 +121,7 @@ final class ShopRecoveryTest extends ShopFixture {
     }
 
     @Test void rejectedRefundRestoresOriginalEntitlementWithoutIssuingAnotherTicket() {
-        var purchase = shop.trade(order(Side.BUY), () -> CompletableFuture.completedFuture(true)).join();
+        var purchase = shop.trade(order(Side.BUY), null, () -> CompletableFuture.completedFuture(true)).join();
         ledger.setBalance(UUID.randomUUID(), "test", player, wallet, coin, 100000, "at cap");
         var rejected = shop.refund(purchase.op(), "admin").join();
         assertEquals(Phase.SETTLED, rejected.phase());
@@ -135,7 +136,7 @@ final class ShopRecoveryTest extends ShopFixture {
         var quote = new MarketQuote(UUID.randomUUID(), player, "stone", Side.BUY, 1, FundingMode.WALLET_ONLY,
                 Map.of(coin, 100L, dust, 7L), UUID.randomUUID(), "direct");
         var order = new Order(quote, null, allocation("pool", 1), "snapshot", null, List.of(), TxChannel.SHOP);
-        var paid = shop.trade(order, () -> CompletableFuture.completedFuture(true)).join();
+        var paid = shop.trade(order, null, () -> CompletableFuture.completedFuture(true)).join();
         assertEquals(900, ledger.balanceMinor(wallet, coin));
         assertEquals(993, ledger.balanceMinor(wallet, dust));
         assertThrows(UncheckedSqlException.class, () -> journal.begin(new Order(quote, null, allocation("other", 10), "snapshot", null, List.of(), TxChannel.SHOP), null));
@@ -158,12 +159,12 @@ final class ShopRecoveryTest extends ShopFixture {
         var quote = new MarketQuote(UUID.randomUUID(), player, "stone", Side.SELL, 1, FundingMode.ROUTED,
                 Map.of(coin, 100L, dust, 100000L), UUID.randomUUID(), "direct");
         var order = new Order(quote, null, allocation("pool", 1), "exact", null, List.of(), TxChannel.SHOP);
-        var result = shop.trade(order, () -> CompletableFuture.completedFuture(true)).join();
+        var result = shop.trade(order, null, () -> CompletableFuture.completedFuture(true)).join();
         assertEquals(Phase.ROLLED_BACK, result.phase());
-        assertEquals("exact", journal.items().findById(result.ids().delivery()).join().payload());
+        assertEquals("1:exact", journal.items().findById(result.ids().delivery()).join().payload());
         assertEquals(1000, ledger.balanceMinor(wallet, coin));
         assertEquals(1000, ledger.balanceMinor(wallet, dust));
-        var sold = shop.trade(order(Side.SELL), () -> CompletableFuture.completedFuture(true)).join();
+        var sold = shop.trade(order(Side.SELL), null, () -> CompletableFuture.completedFuture(true)).join();
         assertEquals(Phase.SETTLED, sold.phase());
         assertNull(sold.ids().delivery());
         assertEquals(1120, ledger.balanceMinor(wallet, coin));
@@ -209,7 +210,7 @@ final class ShopRecoveryTest extends ShopFixture {
 
     @Test void inFlightExceptionFreezesBothRowsAndReviewCanOnlyRunOnce() {
         var order = order(Side.SELL);
-        assertThrows(CompletionException.class, () -> shop.trade(order, () ->
+        assertThrows(CompletionException.class, () -> shop.trade(order, null, () ->
                 CompletableFuture.failedFuture(new IllegalStateException("inventory write interrupted"))).join());
         var frozen = journal.load(order.quote().operation());
         assertEquals(Phase.FROZEN, frozen.phase());
@@ -225,18 +226,18 @@ final class ShopRecoveryTest extends ShopFixture {
     @Test void partialFillsHaveIndependentReceiptsAndCannotBorrowFromAnotherOrder() {
         UUID a = UUID.randomUUID(), b = UUID.randomUUID(), seller = UUID.randomUUID();
         var escrow = new EscrowJournal(shop);
-        assertTrue(escrow.post(entry(a, 0, Kind.FUND, player, 300)).join().committed());
-        assertTrue(escrow.post(entry(b, 0, Kind.FUND, player, 400)).join().committed());
-        var first = escrow.post(entry(a, 1, Kind.FILL, seller, 120)).join();
-        var secondRequest = entry(a, 2, Kind.FILL, seller, 100);
+        assertTrue(escrow.post(new Entry.Fund(UUID.randomUUID(), escrowOrder(a, 0), player, 300)).join().committed());
+        assertTrue(escrow.post(new Entry.Fund(UUID.randomUUID(), escrowOrder(b, 0), player, 400)).join().committed());
+        var first = escrow.post(new Entry.Fill(UUID.randomUUID(), escrowOrder(a, 1), seller, 120, 0)).join();
+        var secondRequest = new Entry.Fill(UUID.randomUUID(), escrowOrder(a, 2), seller, 100, 0);
         var second = escrow.post(secondRequest).join();
         assertNotEquals(first.ledgerTx(), second.ledgerTx());
         assertEquals(second, escrow.post(secondRequest).join());
-        var conflict = new Entry(secondRequest.operation(), secondRequest.order(), Kind.FILL, seller, 99, 0);
+        var conflict = new Entry.Fill(secondRequest.operation(), secondRequest.order(), seller, 99, 0);
         assertThrows(CompletionException.class, () -> escrow.post(conflict).join());
-        assertThrows(CompletionException.class, () -> escrow.post(entry(a, 3, Kind.FILL, seller, 81)).join());
-        assertThrows(CompletionException.class, () -> escrow.post(entry(a, 3, Kind.CANCEL, seller, 80)).join());
-        assertTrue(escrow.post(entry(a, 3, Kind.CANCEL, player, 80)).join().committed());
+        assertThrows(CompletionException.class, () -> escrow.post(new Entry.Fill(UUID.randomUUID(), escrowOrder(a, 3), seller, 81, 0)).join());
+        assertThrows(CompletionException.class, () -> escrow.post(new Entry.Cancel(UUID.randomUUID(), escrowOrder(a, 3), seller, 80)).join());
+        assertTrue(escrow.post(new Entry.Cancel(UUID.randomUUID(), escrowOrder(a, 3), player, 80)).join().committed());
         restart();
         var next = new EscrowJournal(shop);
         assertTrue(next.recover().join().issues().isEmpty());
@@ -253,7 +254,7 @@ final class ShopRecoveryTest extends ShopFixture {
                 CREATE TRIGGER fail_escrow BEFORE UPDATE ON shop_escrow_journal
                 BEGIN SELECT RAISE(ABORT,'commit lost'); END
                 """));
-        var funding = entry(order, 0, Kind.FUND, player, 110);
+        var funding = new Entry.Fund(UUID.randomUUID(), escrowOrder(order, 0), player, 110);
         assertThrows(CompletionException.class, () -> new EscrowJournal(shop).post(funding).join());
         journal.pool().writeTransactionVoid(s -> s.execute("DROP TRIGGER fail_escrow"));
         restart();
@@ -266,13 +267,12 @@ final class ShopRecoveryTest extends ShopFixture {
         ledger.setBalance(UUID.randomUUID(), "test", player, AccountId.system(Account.BUY_ORDER.key()), coin, 1, "drift");
         assertTrue(next.recover().join().blocked().contains(Account.BUY_ORDER));
         assertEquals(receipt, next.post(funding).join());
-        assertThrows(CompletionException.class, () -> next.post(entry(order, 1, Kind.CANCEL, player, 110)).join());
-        assertEquals(Phase.SETTLED, shop.trade(order(Side.BUY), () -> CompletableFuture.completedFuture(true)).join().phase());
+        assertThrows(CompletionException.class, () -> next.post(new Entry.Cancel(UUID.randomUUID(), escrowOrder(order, 1), player, 110)).join());
+        assertEquals(Phase.SETTLED, shop.trade(order(Side.BUY), null, () -> CompletableFuture.completedFuture(true)).join().phase());
     }
 
-    private Entry entry(UUID order, long sequence, Kind kind, UUID party, long amount) {
-        return new Entry(UUID.randomUUID(), new ShopEscrow.Order(Account.BUY_ORDER, order, sequence, coin),
-                kind, party, amount, 0L);
+    private ShopEscrow.Order escrowOrder(UUID order, long sequence) {
+        return new ShopEscrow.Order(Account.BUY_ORDER, order, sequence, coin);
     }
 
     @Test void twoProductsCompeteForLastUnitAndRecoveryDoesNotConsultNewPrices() {
@@ -280,8 +280,8 @@ final class ShopRecoveryTest extends ShopFixture {
         var other = new MarketQuote(UUID.randomUUID(), player, "other", Side.BUY, 1, FundingMode.ROUTED,
                 Map.of(coin, 170L), UUID.randomUUID(), "direct");
         var second = new Order(other, null, first.resources(), "other snapshot", null, List.of(), TxChannel.SHOP);
-        var one = shop.trade(first, () -> CompletableFuture.completedFuture(true));
-        var two = shop.trade(second, () -> CompletableFuture.completedFuture(true));
+        var one = shop.trade(first, null, () -> CompletableFuture.completedFuture(true));
+        var two = shop.trade(second, null, () -> CompletableFuture.completedFuture(true));
         CompletableFuture.allOf(one, two).handle((v, error) -> null).join();
         assertNotEquals(one.isCompletedExceptionally(), two.isCompletedExceptionally());
         restart();
@@ -291,11 +291,11 @@ final class ShopRecoveryTest extends ShopFixture {
 
     @Test void reservedCapacityCoversUnclaimedRefundAndBlocksOverflowBeforeWithdrawal() {
         var full = new Order(order(Side.SELL).quote(), null, allocation("full", Long.MAX_VALUE), "item", null, List.of(), TxChannel.SHOP);
-        assertThrows(CompletionException.class, () -> shop.trade(full, () -> CompletableFuture.completedFuture(true)).join());
+        assertThrows(CompletionException.class, () -> shop.trade(full, null, () -> CompletableFuture.completedFuture(true)).join());
         var buy = new Order(order(Side.BUY).quote(), null, allocation("full", Long.MAX_VALUE), "item", null, List.of(), TxChannel.SHOP);
-        var paid = shop.trade(buy, () -> CompletableFuture.completedFuture(true)).join();
+        var paid = shop.trade(buy, null, () -> CompletableFuture.completedFuture(true)).join();
         var sale = new Order(order(Side.SELL).quote(), null, allocation("full", 0), "item", null, List.of(), TxChannel.SHOP);
-        assertThrows(CompletionException.class, () -> shop.trade(sale, () -> fail()).join());
+        assertThrows(CompletionException.class, () -> shop.trade(sale, null, () -> fail()).join());
         restart();
         assertEquals(Phase.ROLLED_BACK, shop.refund(paid.op(), "admin").join().phase());
         assertEquals(Long.MAX_VALUE, allocation("full", 0).moves().getFirst().stock().available());
@@ -319,7 +319,7 @@ final class ShopRecoveryTest extends ShopFixture {
         assertEquals(0L, allocation("other", 9).moves().getFirst().stock().held());
         journal.taken(op, false);
         var next = price(catalog, "iron", Side.SELL, 3).select(ctx);
-        var sold = shop.trade(new Order(next.quote(), null, next.resources(), "stack", null, List.of(), TxChannel.SHOP), () ->
+        var sold = shop.trade(new Order(next.quote(), null, next.resources(), "stack", null, List.of(), TxChannel.SHOP), null, () ->
                 CompletableFuture.completedFuture(true)).join();
         assertEquals(Phase.SETTLED, sold.phase());
         restart();
@@ -337,7 +337,7 @@ final class ShopRecoveryTest extends ShopFixture {
         var before = snapshot.resources().moves().getFirst().stock();
         var references = new MarketResources(allocation("other", 1).moves(), List.of(before), List.of(), Long.MAX_VALUE);
         var pending = new Order(order(Side.BUY).quote(), null, references, "other", null, List.of(), TxChannel.SHOP);
-        var paid = shop.trade(new Order(snapshot.quote(), null, snapshot.resources(), "stone", null, List.of(), TxChannel.SHOP), () -> CompletableFuture.completedFuture(true)).join();
+        var paid = shop.trade(new Order(snapshot.quote(), null, snapshot.resources(), "stone", null, List.of(), TxChannel.SHOP), null, () -> CompletableFuture.completedFuture(true)).join();
         assertThrows(StaleOffer.class, () -> journal.begin(pending, null));
         var opposite = new MarketResources.Limit(new MarketResources.Usage("sale", 0, 0),
                 snapshot.resources().limits().getFirst().observed(), 2, 0);
@@ -354,15 +354,15 @@ final class ShopRecoveryTest extends ShopFixture {
         var limit = new MarketResources.Limit(new MarketResources.Usage("old", 0, 0), new MarketResources.Usage("other", 0, 0), 1, 120);
         var offer = new Order(order(Side.BUY).quote(), null,
                 new MarketResources(allocation("a", 1).moves(), List.of(), List.of(limit), Long.MAX_VALUE), "item", null, List.of(), TxChannel.SHOP);
-        var paid = shop.trade(offer, () -> CompletableFuture.completedFuture(true)).join();
+        var paid = shop.trade(offer, null, () -> CompletableFuture.completedFuture(true)).join();
         assertEquals(120L, journal.pool().read(s -> MarketResources.usage(s, "old")).gross());
         var second = new Order(order(Side.BUY).quote(), null,
                 new MarketResources(allocation("b", 1).moves(), List.of(), List.of(limit), Long.MAX_VALUE), "item", null, List.of(), TxChannel.SHOP);
-        assertThrows(CompletionException.class, () -> shop.trade(second, () -> CompletableFuture.completedFuture(true)).join());
+        assertThrows(CompletionException.class, () -> shop.trade(second, null, () -> CompletableFuture.completedFuture(true)).join());
         var next = new MarketResources.Limit(new MarketResources.Usage("new", 0, 0), new MarketResources.Usage("other", 0, 0), 1, 120);
         var valid = new Order(second.quote(), null, new MarketResources(second.resources().moves(), List.of(), List.of(next), Long.MAX_VALUE),
                 "item", null, List.of(), TxChannel.SHOP);
-        assertEquals(Phase.SETTLED, shop.trade(valid, () -> CompletableFuture.completedFuture(true)).join().phase());
+        assertEquals(Phase.SETTLED, shop.trade(valid, null, () -> CompletableFuture.completedFuture(true)).join().phase());
         restart();
         shop.refund(paid.op(), "admin").join();
         assertEquals(0L, journal.pool().read(s -> MarketResources.usage(s, "old")).count());
@@ -375,13 +375,16 @@ final class ShopRecoveryTest extends ShopFixture {
         var two = new MarketResources(List.of(first, second), List.of(), List.of(), Long.MAX_VALUE);
         var offer = new Order(order(Side.BUY).quote(), null, two, "both", null, List.of(), TxChannel.SHOP);
         var single = new Order(order(Side.BUY).quote(), null, allocation("b", 1), "one", null, List.of(), TxChannel.SHOP);
-        shop.trade(single, () -> CompletableFuture.completedFuture(true)).join();
-        assertThrows(CompletionException.class, () -> shop.trade(offer, () -> CompletableFuture.completedFuture(true)).join());
+        shop.trade(single, null, () -> CompletableFuture.completedFuture(true)).join();
+        assertThrows(CompletionException.class, () -> shop.trade(offer, null, () -> CompletableFuture.completedFuture(true)).join());
         assertEquals(first, allocation("a", 3).moves().getFirst());
         assertEquals(880, ledger.balanceMinor(wallet, coin));
-        assertTrue(ShopMarket.canTrade(org.bukkit.GameMode.SURVIVAL));
-        assertFalse(ShopMarket.canTrade(org.bukkit.GameMode.CREATIVE));
-        assertFalse(ShopMarket.canTrade(org.bukkit.GameMode.SPECTATOR));
+        assertTrue(ShopAccess.canTrade(org.bukkit.GameMode.SURVIVAL, false, false, false));
+        assertFalse(ShopAccess.canTrade(org.bukkit.GameMode.CREATIVE, false, false, false));
+        assertTrue(ShopAccess.canTrade(org.bukkit.GameMode.CREATIVE, false, true, true));
+        assertFalse(ShopAccess.canTrade(org.bukkit.GameMode.SPECTATOR, true, true, true));
+        assertEquals(TradePrice.MIN_FACTOR_BPS, ShopAccess.MIN_FACTOR_BPS);
+        assertEquals(TradePrice.MAX_FACTOR_BPS, ShopAccess.MAX_FACTOR_BPS);
     }
 
     private static final String ROUTES = """
@@ -468,7 +471,7 @@ final class ShopRecoveryTest extends ShopFixture {
         var ctx = com.aether.core.execution.ExecutionContext.create();
         var first = price(catalog, "ore", Side.BUY, 2).select(ctx);
         var order = new Order(first.quote(), null, first.resources(), "ore", null, List.of(), TxChannel.SHOP);
-        var paid = shop.trade(order, () -> CompletableFuture.completedFuture(true)).join();
+        var paid = shop.trade(order, null, () -> CompletableFuture.completedFuture(true)).join();
         restart();
         var stock = price(catalog, "ore", Side.BUY, 1).snapshot().stocks().get("test_decay");
         var atom = catalog.products().get("ore").source();
@@ -503,7 +506,7 @@ final class ShopRecoveryTest extends ShopFixture {
         assertThrows(StaleOffer.class, () -> price(catalog, "bundle", Side.SELL, 1).select(both));
         assertThrows(StaleOffer.class, () -> price(catalog, "bundle", Side.BUY, 1).select(a));
         var bundle = price(catalog, "bundle", Side.BUY, 1).select(both);
-        var paid = shop.trade(new Order(bundle.quote(), null, bundle.resources(), "item", null, List.of(), TxChannel.SHOP), () -> CompletableFuture.completedFuture(true)).join();
+        var paid = shop.trade(new Order(bundle.quote(), null, bundle.resources(), "item", null, List.of(), TxChannel.SHOP), null, () -> CompletableFuture.completedFuture(true)).join();
         var cost = ShopAudit.detail(journal, paid.op()).stream().filter(line -> line.key().equals("audit-cost")).findFirst().orElseThrow();
         assertEquals(java.util.Set.of("first × 2", "second × 3"), java.util.Set.copyOf((List<?>) cost.values().get(1)));
         assertEquals(640, ledger.balanceMinor(wallet, coin));
@@ -521,13 +524,13 @@ final class ShopRecoveryTest extends ShopFixture {
         var ctx = ShopMarket.context(k -> true, new AetherShopPlugin.Location(UUID.randomUUID(), null, AetherShopPlugin.NotApplicable.INSTANCE));
         var start = price(catalog, "iron", Side.SELL, 64).select(ctx);
         var first = new Order(start.quote(), null, start.resources(), "stack", null, List.of(), TxChannel.SHOP);
-        shop.trade(first, () -> CompletableFuture.completedFuture(true)).join();
+        shop.trade(first, null, () -> CompletableFuture.completedFuture(true)).join();
         assertEquals(1000L + start.quote().amounts().get(coin), ledger.balanceMinor(wallet, coin));
         var second = price(catalog, "iron", Side.SELL, 64).select(ctx);
         assertTrue(second.quote().amounts().get(coin) < start.quote().amounts().get(coin));
         assertTrue(second.quote().amounts().get(dust) > 0);
         var next = new Order(second.quote(), null, second.resources(), "stack", null, List.of(), TxChannel.SHOP);
-        shop.trade(next, () -> CompletableFuture.completedFuture(true)).join();
+        shop.trade(next, null, () -> CompletableFuture.completedFuture(true)).join();
         assertEquals(1000L + second.quote().amounts().get(dust), ledger.balanceMinor(wallet, dust));
         assertEquals(2176L, allocation("iron", 0).moves().getFirst().stock().available());
     }
@@ -553,11 +556,13 @@ final class ShopRecoveryTest extends ShopFixture {
     @Test void basketHandoffPrecedesDrainAndRestartReturnsOnlyUnadoptedStacks() {
         var first = order(Side.SELL);
         var basket = new BasketSettlement(shop, player);
-        var stacks = List.of(new BasketSettlement.StagedItem(first.quote().operation(), first.payload()),
-                new BasketSettlement.StagedItem(UUID.randomUUID(), "remaining"));
-        assertTrue(basket.acquire(stacks, () -> CompletableFuture.completedFuture(false)).join().isEmpty());
+        var stacks = List.of(new BasketSettlement.StagedItem(first.quote().operation(), first.bundlePayload()),
+                new BasketSettlement.StagedItem(UUID.randomUUID(), "1:remaining"));
+        assertTrue(basket.acquirePartial(stacks, () -> CompletableFuture.completedFuture(new java.util.BitSet())).join().isEmpty());
         assertTrue(journal.items().readyForOwner(player).join().isEmpty());
-        var held = basket.acquire(stacks, () -> CompletableFuture.completedFuture(true)).join();
+        var all = new java.util.BitSet(2);
+        all.set(0, 2);
+        var held = basket.acquirePartial(stacks, () -> CompletableFuture.completedFuture(all)).join();
         assertEquals(2, held.size());
         assertTrue(journal.items().readyForOwner(player).join().isEmpty());
         assertThrows(CompletionException.class, () -> basket.sell(held.getLast(), first, () -> CompletableFuture.completedFuture(true)).join());
@@ -568,21 +573,21 @@ final class ShopRecoveryTest extends ShopFixture {
         assertEquals(1120L, ledger.balanceMinor(wallet, coin));
         var ready = journal.items().readyForOwner(player).join();
         assertEquals(1, ready.size());
-        assertEquals("remaining", ready.getFirst().payload());
+        assertEquals("1:remaining", ready.getFirst().payload());
     }
 
     @Test void basketCannotDrainBeforeTicketsOrReturnAmbiguousInventory() {
         var basket = new BasketSettlement(shop, player);
-        var stacks = List.of(new BasketSettlement.StagedItem(UUID.randomUUID(), "ambiguous"));
+        var stack = new BasketSettlement.StagedItem(UUID.randomUUID(), "1:ambiguous");
         journal.pool().writeTransactionVoid(s -> s.execute("""
                 CREATE TRIGGER bad_take BEFORE INSERT ON shop_items BEGIN SELECT RAISE(ABORT,'failed'); END
                 """));
         var calls = new AtomicInteger();
-        assertThrows(CompletionException.class, () -> basket.acquire(stacks, () ->
+        assertThrows(CompletionException.class, () -> basket.acquireOne(stack, () ->
                 CompletableFuture.completedFuture(calls.incrementAndGet() == 1)).join());
         assertEquals(0, calls.get());
         journal.pool().writeTransactionVoid(s -> s.execute("DROP TRIGGER bad_take"));
-        assertThrows(CompletionException.class, () -> basket.acquire(stacks, () ->
+        assertThrows(CompletionException.class, () -> basket.acquireOne(stack, () ->
                 CompletableFuture.failedFuture(new IllegalStateException("drain interrupted"))).join());
         restart();
         assertTrue(journal.items().readyForOwner(player).join().isEmpty());

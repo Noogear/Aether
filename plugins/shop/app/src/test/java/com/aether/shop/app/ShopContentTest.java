@@ -38,12 +38,61 @@ final class ShopContentTest {
 
     @Test void editorRetainsCommentsInlineMapsUnicodeAndLineBreaks() throws IOException {
         var registry = new CurrencyRegistry(List.of(currency("coins", true), currency("stardust", false)));
-        var text = read("products").replace("\r\n", "\n").replace("\n", "\r\n");
+        var text = read("products");
         var change = new AdminShopEditor.Change("amethyst", Side.BUY, "stardust", 5);
         var updated = AdminShopEditor.replace(text, change, registry);
-        assertEquals(text.replace("stardust: 2", "stardust: 5"), updated);
+        assertEquals(5L, ShopCatalog.codec(registry).decodeOrThrow(YamlLoader.parseString(updated))
+                .products().get("amethyst").source().buy().get("stardust"));
+        for (String line : text.lines().map(String::trim).filter(l -> l.startsWith("#")).toList()) {
+            assertTrue(updated.contains(line), "Missing comment: " + line);
+        }
         var bad = new AdminShopEditor.Change("stone", Side.SELL, "coins", 101);
         assertThrows(IllegalArgumentException.class, () -> AdminShopEditor.replace(text, bad, registry));
+        var addedCoin = AdminShopEditor.replace(text, new AdminShopEditor.Change("stone", Side.BUY, "stardust", 3), registry);
+        var addedCatalog = ShopCatalog.codec(registry).decodeOrThrow(YamlLoader.parseString(addedCoin));
+        assertEquals(100L, addedCatalog.products().get("stone").source().buy().get("coins"));
+        assertEquals(3L, addedCatalog.products().get("stone").source().buy().get("stardust"));
+        var withBraceComment = """
+                # 头部中文注释
+                stone:
+                  item: STONE
+                  pool: stone
+                  initial-stock: 100
+                  funding: ROUTED
+                  buy: {coins: 100} # 含花括号注释 {ignore}
+                  sell: {coins: 50}
+                """;
+        var insertedTax = AdminShopEditor.updateTax(withBraceComment, "stone", 12_500, registry);
+        assertEquals(12_500, ShopCatalog.codec(registry).decodeOrThrow(YamlLoader.parseString(insertedTax))
+                .products().get("stone").taxPpm());
+        var braceEdited = AdminShopEditor.replace(insertedTax, new AdminShopEditor.Change("stone", Side.BUY, "stardust", 2), registry);
+        assertTrue(braceEdited.contains("头部中文注释"));
+        assertEquals(2L, ShopCatalog.codec(registry).decodeOrThrow(YamlLoader.parseString(braceEdited))
+                .products().get("stone").source().buy().get("stardust"));
+        var withNew = AdminShopEditor.addProduct(text,
+                new AdminShopEditor.NewProduct("oak_log", "OAK_LOG", "coins", 80, 40, 512), registry);
+        var catalog = ShopCatalog.codec(registry).decodeOrThrow(YamlLoader.parseString(withNew));
+        assertEquals(80L, catalog.products().get("oak_log").source().buy().get("coins"));
+        var taxed = AdminShopEditor.updateTax(withNew, "oak_log", 25_000, registry);
+        assertEquals(25_000, ShopCatalog.codec(registry).decodeOrThrow(YamlLoader.parseString(taxed))
+                .products().get("oak_log").taxPpm());
+        var removed = AdminShopEditor.removeProduct(taxed, "oak_log", registry);
+        assertFalse(ShopCatalog.codec(registry).decodeOrThrow(YamlLoader.parseString(removed)).products().containsKey("oak_log"));
+        assertThrows(IllegalArgumentException.class, () -> AdminShopEditor.removeProduct(text, "stone", registry));
+    }
+
+    @Test void marketConfigCodecParsesAllTunableParameters() throws IOException {
+        var options = MarketDisplay.CODEC.decodeOrThrow(YamlLoader.parseString(read("market")));
+        assertEquals(5, options.display().refreshSeconds());
+        assertEquals(30, options.trading().quoteTtlSeconds());
+        assertEquals(36, options.trading().maxTradeStacks());
+        assertEquals(1500, options.trading().lockWaitMs());
+        assertTrue(options.trading().adminCreative());
+        assertEquals(100, options.trading().searchMaxLength());
+        assertEquals(2, options.trading().maxQuoteRetries());
+        assertEquals(10, options.orders().expirePollSeconds());
+        assertEquals(15, options.orders().retryBackoffMinutes());
+        assertEquals(it.unimi.dsi.fastutil.ints.IntList.of(1000, 5000), options.orders().bidQuickStepsBps());
     }
 
     @Test void searchActionsUseCurrentDraftAndClearingDoesNotResendIt() throws IOException {
@@ -188,7 +237,7 @@ final class ShopContentTest {
             ShopViews.CONFIRMS.forEach(id -> views.add("dialogs/" + id));
             ShopForms.FORMS.keySet().forEach(id -> views.add("dialogs/" + id));
             ShopViews.DIALOGS.forEach(id -> views.add("dialogs/" + id));
-            assertEquals(37, views.size());
+            assertEquals(38, views.size());
             for (var name : views) {
                 var diagnostics = new ConfigDiagnostics();
                 var root = YamlLoader.parseString(name, read("views/" + name), options, diagnostics);

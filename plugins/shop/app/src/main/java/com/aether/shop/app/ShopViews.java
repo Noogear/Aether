@@ -1,11 +1,11 @@
 package com.aether.shop.app;
 
-import com.aether.shop.api.ShopViewItems;
-import com.aether.shop.api.ShopItems;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.engine.item.ItemFactory;
+import com.aether.engine.session.SessionKey;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.view.ViewTemplates;
 import com.aether.engine.ui.view.container.ContainerView;
@@ -13,21 +13,35 @@ import com.aether.engine.ui.view.core.ViewCatalog;
 import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewNavHub;
-import com.aether.engine.text.TextParams;
+import com.aether.engine.ui.view.dialog.DialogTemplate;
+import com.aether.gameplay.player.ItemTransferLedger;
 import com.aether.gameplay.player.ItemTransferLedger.Ticket;
 import com.aether.shop.api.MarketQuote.Side;
+import com.aether.shop.api.ShopAccess;
+import com.aether.shop.api.ShopEscrow.Account;
+import com.aether.shop.api.ShopItems;
 import com.aether.shop.api.ShopSounds.Cue;
+import com.aether.shop.api.ShopViewItems;
+import com.aether.shop.api.TradeBoard.Listing;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static com.aether.shop.api.ShopViewItems.appendLore;
 
@@ -35,6 +49,8 @@ import static com.aether.shop.api.ShopViewItems.appendLore;
 final class ShopViews {
     enum Panel {
         HUB, MARKET, FAVORITES, BOXES, QUANTITY, INBOX, CONTENTS, TRENDS, MANAGEMENT, AUCTIONS, ORDERS, MY_AUCTIONS, MY_ORDERS;
+
+        String id() { return name().toLowerCase(Locale.ROOT); }
 
         boolean searchable() {
             return switch (this) {
@@ -44,24 +60,28 @@ final class ShopViews {
         }
     }
 
-    static final java.util.List<String> PANELS = java.util.Arrays.stream(Panel.values())
-            .map(p -> p.name().toLowerCase(java.util.Locale.ROOT)).toList();
-    static final java.util.List<String> CONFIRMS = java.util.List.of("confirm", "list_lot", "place_order", "bid", "buyout",
+    static final Map<String, Panel> PANEL_BY_ID = Arrays.stream(Panel.values())
+            .collect(Collectors.toUnmodifiableMap(Panel::id, Function.identity()));
+    static final List<String> PANELS = Arrays.stream(Panel.values()).map(Panel::id).toList();
+    static final List<String> CONFIRMS = List.of("confirm", "list_lot", "place_order", "bid", "buyout",
             "fill", "revoke", "cancel_lot", "cancel_order");
+    static final List<String> DIALOGS = List.of("result", "order_result", "favorite_edit");
+
     private final ViewCatalog views = new ViewCatalog("shop");
     final ShopCheckout checkout;
-    final com.aether.engine.session.SessionKey<Component> problem;
+    final SessionKey<Component> problem;
     final ShopSearch search;
+    private final ShopDialogs dialogs;
     private final MarketBrowser browser;
     private final ShopMarket market;
-    static final List<String> DIALOGS = List.of("result", "order_result", "favorite_edit");
     private final AetherShopPlugin plugin;
 
     ShopViews(ShopMarket market, ComponentContext ctx) {
         this.market = market;
         plugin = market.plugin;
-        checkout = new ShopCheckout(market, views);
+        checkout = new ShopCheckout(market, views, plugin.get(ViewNavHub.class));
         browser = new MarketBrowser(market, plugin);
+        dialogs = new ShopDialogs(market);
         problem = market.sessions.keys().register("shop:problem", null, null, true, ctx.scope());
         search = new ShopSearch(market, browser, views, ctx);
         var scope = ctx.scope();
@@ -82,7 +102,7 @@ final class ShopViews {
             reply(player, market.collect(shop, player));
             return true;
         }));
-        scope.own(views.register("basket", null, request -> market.basket(request.viewer())));
+        scope.own(views.register("basket", null, request -> market.basket(request.viewer(), false)));
         scope.own(views.register("accept_order", null, request ->
                 market.desk.confirm(request.viewer(), UUID.fromString(request.args().get("id")))));
         scope.own(views.register("accept", null, checkout::accept));
@@ -102,7 +122,11 @@ final class ShopViews {
         }));
     }
 
-    <T> CompletableFuture<Void> after(Player player, CompletableFuture<T> work, java.util.function.Consumer<T> show) {
+    static @Nullable Panel panel(@Nullable String id) { return id == null ? null : PANEL_BY_ID.get(id); }
+
+    boolean isSearch(String menuId) { return menuId.equals(views.qualify("search")); }
+
+    <T> CompletableFuture<Void> after(Player player, CompletableFuture<T> work, Consumer<T> show) {
         // 将异常和正常结果一起送回原会话，迟到的结果不能覆盖玩家已打开的新页面。
         var ready = work.<Runnable>handle((value, error) -> () -> {
             if (plugin.active() == null) return;
@@ -131,6 +155,13 @@ final class ShopViews {
         return false;
     }
 
+    /** 统一表单/交易驳回提示：写入对话框错误栏、发送消息并播放提示音。 */
+    int rejectForm(Player player, String key) {
+        decline(player, market.messages.render(key), true);
+        market.display.play(player, Cue.NOTICE);
+        return 0;
+    }
+
     void reject(Player player, Component message, boolean dialog) {
         decline(player, message, dialog);
         if (dialog) resumeForm(player);
@@ -146,8 +177,7 @@ final class ShopViews {
         var id = player.getUniqueId();
         var menu = hub.topSnapshot(id).menuId();
         String prefix = views.namespace() + ":";
-        if (menu.startsWith(prefix) && views.viewTemplate(menu.substring(prefix.length()), player)
-                instanceof com.aether.engine.ui.view.dialog.DialogTemplate) {
+        if (menu.startsWith(prefix) && views.viewTemplate(menu.substring(prefix.length()), player) instanceof DialogTemplate) {
             hub.reopenTop(id);
         }
     }
@@ -156,14 +186,15 @@ final class ShopViews {
         return views.open(viewer, page, null, args);
     }
 
-    boolean confirm(Player player, String dialog, UUID id, Component summary, String sample, Component action) {
-        return views.open(player, dialog, null, Map.of("id", id.toString(), "sample", sample),
+    boolean confirm(Player player, String dialog, UUID id, Component summary, String sample, int quantity, Component action) {
+        return views.open(player, dialog, null, Map.of("id", id.toString(), "sample", sample,
+                        "quantity", Integer.toString(quantity)),
                 TextParams.ofComponents(Map.of("trade.summary", summary, "trade.action", action)), null);
     }
 
     record OrderResult(boolean done, Component message) {}
 
-    void orderResult(Player player, String dialog, com.aether.shop.api.TradeBoard.Listing row, CompletableFuture<OrderResult> work) {
+    void orderResult(Player player, String dialog, Listing row, CompletableFuture<OrderResult> work) {
         var nav = plugin.get(ViewNavHub.class);
         var id = player.getUniqueId();
         nav.discardTop(id, views.qualify(dialog));
@@ -176,8 +207,10 @@ final class ShopViews {
             nav.discardTop(id, views.qualify("fill_amount"));
             nav.discardTop(id, views.qualify("auction_create"));
             nav.discardTop(id, views.qualify("order_create"));
-            boolean auction = row.account() == com.aether.shop.api.ShopEscrow.Account.AUCTION;
-            var args = Map.of("sample", row.terms().sample(), "market", auction ? "auctions" : "orders",
+            boolean auction = row.account() == Account.AUCTION;
+            var args = Map.of("sample", row.terms().sample(),
+                    "quantity", Integer.toString(auction ? row.terms().quantity() : 1),
+                    "market", auction ? "auctions" : "orders",
                     "inbox", Boolean.toString(dialog.equals("buyout") || dialog.equals("cancel_lot")));
             views.open(player, "order_result", null, args,
                     TextParams.ofComponents(Map.of("trade.summary", outcome.message())), null);
@@ -192,15 +225,13 @@ final class ShopViews {
     private boolean render(ViewCatalog.OpenRequest request) {
         var viewer = request.viewer();
         var shop = plugin.active();
-        if (!viewer.hasPermission(ShopMarket.USE) || shop == null) return false;
-        if (ShopForms.admin(request.shortId()) && !viewer.hasPermission("aethershop.admin")) return false;
+        if (!viewer.hasPermission(ShopAccess.USE) || shop == null) return false;
+        if (ShopForms.admin(request.shortId()) && !viewer.hasPermission(ShopAccess.ADMIN)) return false;
         var nav = plugin.get(ViewNavHub.class);
         var placeholders = plugin.get(PlaceholderService.class);
-        if (request.template() instanceof com.aether.engine.ui.view.dialog.DialogTemplate) {
-            return new ShopDialogs(market).render(request, shop);
-        }
+        if (request.template() instanceof DialogTemplate) return dialogs.render(request, shop);
         var snapshot = market.catalog.get();
-        var panel = Panel.valueOf(request.shortId().toUpperCase(java.util.Locale.ROOT));
+        var panel = Objects.requireNonNull(panel(request.shortId()));
         var view = ContainerView.from(request).items(market.items).placeholders(placeholders).navHub(nav)
                 .scheduler(plugin.scheduler());
         ViewDataSource source = switch (panel) {
@@ -218,24 +249,24 @@ final class ShopViews {
         };
         if (source == null) return false;
         view.arg("query", request.args().getOrDefault("query", "")).source("shop:entries", source);
-        if (panel == Panel.INBOX) view.arg("batch", Integer.toString(com.aether.gameplay.player.ItemTransferLedger.PAGE_SIZE));
+        if (panel == Panel.INBOX) view.arg("batch", Integer.toString(ItemTransferLedger.PAGE_SIZE));
         boolean shown = view.open(viewer) != null;
         if (shown) market.display.play(viewer, Cue.OPEN);
         return shown;
     }
 
-    private java.util.List<Entry> hub(Player player) {
+    private List<Entry> hub(Player player) {
         var links = new ArrayList<Entry>();
         links.add(link(player, Material.EMERALD, "market"));
         links.add(link(player, Material.SPYGLASS, "search"));
         links.add(link(player, Material.CHEST, "basket"));
         links.add(link(player, Material.ENDER_CHEST, "inbox"));
         links.add(link(player, Material.CLOCK, "trends"));
-        if (market.desk.available(com.aether.shop.api.ShopEscrow.Account.AUCTION)) {
+        if (market.desk.available(Account.AUCTION)) {
             links.add(link(player, Material.GOLD_INGOT, "auctions"));
             links.add(link(player, Material.ITEM_FRAME, "auction_create"));
         }
-        if (market.desk.available(com.aether.shop.api.ShopEscrow.Account.BUY_ORDER)) {
+        if (market.desk.available(Account.BUY_ORDER)) {
             links.add(link(player, Material.BOOK, "orders"));
             links.add(link(player, Material.WRITABLE_BOOK, "order_create"));
         }
@@ -245,11 +276,10 @@ final class ShopViews {
             links.add(Entry.extension(icon(player, Material.BARREL, "container"), click -> {
                 if (click.action() != MenuClick.Action.LEFT) return;
                 click.session().close();
-                player.sendMessage(market.messages.render("container-help")
-                        .clickEvent(net.kyori.adventure.text.event.ClickEvent.suggestCommand("/pshop ")));
+                player.sendMessage(market.messages.render("container-help").clickEvent(ClickEvent.suggestCommand("/pshop ")));
             }));
         }
-        if (player.hasPermission("aethershop.admin")) links.add(link(player, Material.ANVIL, "management"));
+        if (player.hasPermission(ShopAccess.ADMIN)) links.add(link(player, Material.ANVIL, "management"));
         return links;
     }
 
@@ -273,17 +303,21 @@ final class ShopViews {
     }
 
     private Entry ticket(Player viewer, Ticket row, ShopSettlement shop) {
-        var item = ShopItems.decode(row.payload());
+        var bundle = ShopItems.decodeBundle(row.payload());
+        var item = bundle.preview();
         boolean preview = previewable(item);
-        var hint = market.messages.render("claim-hint");
-        appendLore(viewer, item, preview ? List.of(hint, market.messages.render("inspect-hint")) : List.of(hint));
+        var hints = new ArrayList<Component>(3);
+        if (bundle.quantity() > item.getAmount()) hints.add(market.messages.render("inbox-quantity", bundle.quantity()));
+        hints.add(market.messages.render("claim-hint"));
+        if (preview) hints.add(market.messages.render("inspect-hint"));
+        appendLore(viewer, item, hints);
         return Entry.extension(item, click -> {
             var player = click.viewer();
             if (click.action() == MenuClick.Action.LEFT) {
                 click.session().close();
                 reply(player, market.claim(shop, player, row.id()));
             } else if (click.action() == MenuClick.Action.SHIFT_RIGHT && preview) {
-                open(player, "contents", Map.of("sample", row.payload()));
+                open(player, "contents", Map.of("sample", bundle.samplePayload()));
             }
         });
     }
@@ -293,7 +327,7 @@ final class ShopViews {
     }
 
     private ViewDataSource contents(String sample) {
-        var item = ShopItems.decode(sample);
+        var item = ShopItems.decodeSample(sample);
         var container = item.getData(DataComponentTypes.CONTAINER);
         var bundle = item.getData(DataComponentTypes.BUNDLE_CONTENTS);
         List<ItemStack> stacks = container != null ? container.contents() : bundle == null ? List.of() : bundle.contents();

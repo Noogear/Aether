@@ -27,7 +27,7 @@ import java.util.stream.IntStream;
 @Measurement(iterations = 5, time = 1)
 @Fork(1)
 public class ShopBenchmark {
-    private final ResourceReservationManager reservations = new ResourceReservationManager();
+    private final ResourceReservationManager reservations = new ResourceReservationManager(() -> 1500);
     private final List<String> keys = List.of("pool:iron", "pool:stone", "contract:current");
     private final ExecutionContext context = ExecutionContext.create();
     private BackgroundIoExecutor io;
@@ -45,7 +45,9 @@ public class ShopBenchmark {
             for (int i = 0; i < 10_000; i++) {
                 int row = i;
                 s.update("""
-                        INSERT INTO shop_orders VALUES (?,'escrow_buyorder',?,?,'coins',?,0,1,0,1,?,1,?,NULL,'OPEN',NULL,?,0,'stone minecraft:stone stone')
+                        INSERT INTO shop_orders(id,market,owner,sample,coin,price,buyout,quantity,tax,version,expires,
+                          remaining,reserved,bidder,status,pending,created,retry_ms,keywords)
+                        VALUES (?,'escrow_buyorder',?,?,'coins',?,0,1,0,1,?,1,?,NULL,'OPEN',NULL,?,0,'stone minecraft:stone stone')
                         """, p -> p.setString(1, UUID.randomUUID().toString()).setString(2, UUID.randomUUID().toString())
                         .setString(3, "sample" + row % 100).setInt(4, row + 1).setLong(5, Long.MAX_VALUE)
                         .setInt(6, row + 1).setInt(7, row));

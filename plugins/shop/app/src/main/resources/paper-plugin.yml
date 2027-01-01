@@ -17,3 +17,6 @@ permissions:
   aethershop.admin:
     description: 'Audit trades, resolve frozen transfers, refund unclaimed purchases and reload prices.'
     default: op
+  aethershop.bypass.gamemode:
+    description: 'Allow trading and chest shop management in Creative mode.'
+    default: false

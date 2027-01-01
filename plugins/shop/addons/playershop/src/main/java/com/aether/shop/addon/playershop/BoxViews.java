@@ -1,34 +1,35 @@
 package com.aether.shop.addon.playershop;
 
-import com.aether.shop.api.ShopItems;
-import net.kyori.adventure.text.Component;
-import java.util.concurrent.CompletableFuture;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.math.MoneyMath128;
-import com.aether.engine.text.TextParams;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.view.ViewTemplates;
 import com.aether.engine.ui.view.container.ContainerView;
 import com.aether.engine.ui.view.core.ViewCatalog;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.gameplay.economy.EconomyLedgerService;
+import com.aether.shop.api.ShopAccess;
+import com.aether.shop.api.ShopItems;
 import com.aether.shop.api.ShopSounds;
-import com.aether.shop.api.ShopViewItems;
 import com.aether.shop.api.ShopSounds.Cue;
+import com.aether.shop.api.ShopViewItems;
+import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
-/** 会话只保留报价和版本，不保留跨 tick 的库存引用。 */
+/** 会话只保留报价、版本与锁定税率，不保留跨 tick 的库存引用。 */
 final class BoxViews {
-    private record Quote(UUID id, Box box, boolean buying, int amount, long created) {}
+    private record Quote(UUID id, Box box, boolean buying, int amount, int taxPpm, long created) {}
 
     private final PlayerShopPlugin plugin;
     private final BoxIndex index;
@@ -81,6 +82,8 @@ final class BoxViews {
             return true;
         }));
     }
+
+    String qualify(String shortId) { return views.qualify(shortId); }
 
     static boolean matches(ViewCatalog.OpenRequest req, Box box) {
         return box.id().toString().equals(req.args().get("shop")) && Long.toString(box.version()).equals(req.args().get("version"));
@@ -149,32 +152,31 @@ final class BoxViews {
 
     private boolean render(ViewCatalog.OpenRequest req) {
         var viewer = req.viewer();
-        if (!plugin.online() || !viewer.hasPermission("aethershop.use")) return false;
-        var items = plugin.get(ItemRegistry.class);
-        var hub = plugin.get(ViewNavHub.class);
-        var placeholders = plugin.get(PlaceholderService.class);
-        if (!req.shortId().equals("store")) {
-            var dialog = ShopViewItems.form(req, sessions.require(viewer.getUniqueId()), problem)
-                    .items(items).navHub(hub).placeholders(placeholders)
-                    .scheduler(plugin.scheduler());
-            if (req.shortId().equals("history")) {
-                return manager.history(dialog, req);
-            }
-            var sample = ShopItems.decode(req.args().get("sample")).asQuantity(Integer.parseInt(req.args().get("quantity")));
-            ShopViewItems.preview(dialog, sample);
-            boolean shown = dialog.open(viewer) != null;
-            if (shown) sounds.play(viewer, Cue.REVIEW);
-            return shown;
-        }
+        if (!plugin.online() || !viewer.hasPermission(ShopAccess.USE)) return false;
+        if (!req.shortId().equals("store")) return renderDialog(req, viewer);
         var box = plugin.target(viewer);
         if (box == null || !available(req, box)) return false;
         var owner = plugin.owner(viewer, box);
         if (!owner && !plugin.mayTrade(viewer, box)) return false;
         var view = ContainerView.from(req).initialLayout(owner ? "owner" : "customer")
-                .items(items).navHub(hub).placeholders(placeholders).scheduler(plugin.scheduler());
+                .items(plugin.get(ItemRegistry.class)).navHub(plugin.get(ViewNavHub.class))
+                .placeholders(plugin.get(PlaceholderService.class)).scheduler(plugin.scheduler());
         new BoxPanel(plugin, index, text, this).panel(view, viewer, box, owner);
         boolean shown = view.open(viewer) != null;
         if (shown) sounds.play(viewer, Cue.OPEN);
+        return shown;
+    }
+
+    private boolean renderDialog(ViewCatalog.OpenRequest req, Player viewer) {
+        var dialog = ShopViewItems.form(req, sessions.require(viewer.getUniqueId()), problem)
+                .items(plugin.get(ItemRegistry.class)).navHub(plugin.get(ViewNavHub.class))
+                .placeholders(plugin.get(PlaceholderService.class)).scheduler(plugin.scheduler());
+        if (req.shortId().equals("history")) return manager.history(dialog, req);
+        var sample = ShopItems.decodeSample(req.args().get("sample"));
+        int qty = req.args().containsKey("quantity") ? Math.max(1, Integer.parseInt(req.args().get("quantity"))) : 1;
+        ShopViewItems.preview(dialog, new ShopItems.Bundle(sample, qty).preview());
+        boolean shown = dialog.open(viewer) != null;
+        if (shown) sounds.play(viewer, Cue.REVIEW);
         return shown;
     }
 
@@ -182,43 +184,61 @@ final class BoxViews {
         return matches(req, box) && !plugin.blocked(box) && !index.isolated(box);
     }
 
-    void dialog(Player player, Box box, String page, String side, int count) {
+    void openManager(Player player, Box box) {
+        if (!box.equals(plugin.target(player))) {
+            plugin.feedback(player, "changed");
+            return;
+        }
+        manager.open(player, box, views);
+    }
+
+    void openPrices(Player player, Box box) {
         if (!box.equals(plugin.target(player))) {
             plugin.feedback(player, "changed");
             return;
         }
         var currency = plugin.get(EconomyLedgerService.class).currencies().require(box.terms().coin());
-        var sample = ShopItems.decode(box.terms().sample());
-        if (page.equals("manager")) {
-            manager.open(player, box, views);
-            return;
-        }
+        var sample = ShopItems.decodeSample(box.terms().sample());
         var header = text.render("sample", sample.effectiveName(), currency.id().code());
-        views.open(player, page, null, Map.of("shop", box.id().toString(), "version", Long.toString(box.version()),
-                "side", side, "sample", box.terms().sample(), "quantity", Integer.toString(count),
+        views.open(player, "prices", null, Map.of("shop", box.id().toString(), "version", Long.toString(box.version()),
+                "sample", box.terms().sample(), "quantity", "1",
                 "buy_price", MoneyMath128.formatMinor(box.terms().buy(), currency.scale()),
                 "sell_price", MoneyMath128.formatMinor(box.terms().sell(), currency.scale())),
                 TextParams.ofComponents(Map.of("trade.summary", header)), null);
     }
 
-    private int maximum(Player player, Box box, boolean buying) {
+    void openRemove(Player player, Box box) {
+        if (!box.equals(plugin.target(player))) {
+            plugin.feedback(player, "changed");
+            return;
+        }
+        var currency = plugin.get(EconomyLedgerService.class).currencies().require(box.terms().coin());
+        var sample = ShopItems.decodeSample(box.terms().sample());
+        var header = text.render("sample", sample.effectiveName(), currency.id().code());
+        views.open(player, "remove", null, Map.of("shop", box.id().toString(), "version", Long.toString(box.version()),
+                "sample", box.terms().sample(), "quantity", "1"),
+                TextParams.ofComponents(Map.of("trade.summary", header)), null);
+    }
+
+    private int maximum(Player player, Box box, boolean buying, ItemStack sample) {
         if (!box.equals(plugin.target(player)) || !index.trading(box) || plugin.blocked(box)
                 || !plugin.mayTrade(player, box) || box.owner().equals(player.getUniqueId())) return 0;
-        var item = ShopItems.decode(box.terms().sample());
-        return BoxPanel.stock(index, box, player, item, !buying).maximum(box.terms(), buying);
+        return BoxPanel.stock(index, box, player, sample, !buying, plugin.config().maxTradeQuantity(sample))
+                .maximum(box.terms(), buying);
     }
 
     boolean choose(Player player, Box box, String side, int count) {
         boolean buying = side.equals("buy");
-        int max = maximum(player, box, buying);
+        var terms = box.terms();
+        var sample = ShopItems.decodeSample(terms.sample());
+        int max = maximum(player, box, buying, sample);
         if (max == 0) {
             plugin.feedback(player, "changed");
             return false;
         }
         if (max == 1) return preview(player, box, buying, 1) == 1;
-        var terms = box.terms();
         var currency = plugin.get(EconomyLedgerService.class).currencies().require(terms.coin());
-        var summary = text.render("choose-" + side, ShopItems.decode(terms.sample()).effectiveName(),
+        var summary = text.render("choose-" + side, sample.effectiveName(),
                 currency.format(buying ? terms.buy() : terms.sell()), currency.id().code());
         return views.open(player, "amount", null, Map.of("shop", box.id().toString(), "version", Long.toString(box.version()),
                 "side", side, "sample", terms.sample(), "quantity", Integer.toString(Math.min(count, max)),
@@ -226,20 +246,21 @@ final class BoxViews {
     }
 
     int preview(Player player, Box box, boolean buying, int amount) {
-        var sample = ShopItems.decode(box.terms().sample());
+        var sample = ShopItems.decodeSample(box.terms().sample());
         long unit = buying ? box.terms().buy() : box.terms().sell();
         if (!index.trading(box)) return plugin.feedback(player, "changed");
         if (!plugin.mayTrade(player, box) || box.owner().equals(player.getUniqueId())) return plugin.denied(player);
         if (unit == 0) return plugin.feedback(player, buying ? "buy-off" : "sell-off");
-        if (amount < 1 || amount > sample.getMaxStackSize() || unit > Long.MAX_VALUE / amount) {
-            return plugin.feedback(player, "amount-limit", sample.getMaxStackSize());
+        int maxQty = plugin.config().maxTradeQuantity(sample);
+        if (amount < 1 || amount > maxQty || unit > Long.MAX_VALUE / amount) {
+            return plugin.feedback(player, "amount-limit", maxQty);
         }
         if (!hasStock(player, box, sample, buying, amount)) return 0;
         return offer(player, box, buying, amount, unit, sample);
     }
 
     private boolean hasStock(Player player, Box box, ItemStack sample, boolean buying, int amount) {
-        var stock = BoxPanel.stock(index, box, player, sample, !buying);
+        var stock = BoxPanel.stock(index, box, player, sample, !buying, plugin.config().maxTradeQuantity(sample));
         int available = buying ? stock.count() : stock.space();
         if (available < amount) {
             plugin.feedback(player, buying ? "short-stock" : "short-space", available);
@@ -253,12 +274,19 @@ final class BoxViews {
     }
 
     private int offer(Player player, Box box, boolean buying, int amount, long unit, ItemStack sample) {
-        var next = new Quote(UUID.randomUUID(), box, buying, amount, System.nanoTime());
+        int taxPpm = plugin.config().taxPpm();
+        var next = new Quote(UUID.randomUUID(), box, buying, amount, taxPpm, System.nanoTime());
         sessions.require(player.getUniqueId()).set(quote, next);
         var currency = plugin.get(EconomyLedgerService.class).currencies().require(box.terms().coin());
+        long gross = unit * amount;
+        long tax = PlayerShopConfig.tax(gross, taxPpm);
+        long displayTotal = buying ? gross : gross - tax;
         var summary = text.render(buying ? "quote-buy" : "quote-sell", sample.effectiveName(), amount,
-                currency.format(unit * amount), currency.id().code(), currency.format(unit));
-        var action = text.render(buying ? "pay-total" : "sell-total", currency.format(unit * amount), currency.id().code());
+                currency.format(displayTotal), currency.id().code(), currency.format(unit));
+        if (!buying && tax > 0) {
+            summary = summary.appendNewline().append(text.render("included-tax", currency.format(tax), currency.id().code()));
+        }
+        var action = text.render(buying ? "pay-total" : "sell-total", currency.format(displayTotal), currency.id().code());
         plugin.get(ViewNavHub.class).discardTop(player.getUniqueId(), views.qualify("result"));
         boolean opened = views.open(player, "confirm", null, Map.of("id", next.id().toString(),
                         "shop", box.id().toString(), "version", Long.toString(box.version()), "side", buying ? "buy" : "sell",
@@ -268,12 +296,15 @@ final class BoxViews {
         return opened ? 1 : 0;
     }
 
-    void result(Player player, Box box, boolean buying, int amount) {
+    void result(Player player, Box box, boolean buying, int amount, int taxPpm) {
         var terms = box.terms();
+        var sample = ShopItems.decodeSample(terms.sample());
         var currency = plugin.get(EconomyLedgerService.class).currencies().require(terms.coin());
-        int repeat = Math.min(amount, maximum(player, box, buying));
-        var summary = text.render(buying ? "purchased" : "supplied", ShopItems.decode(terms.sample()).effectiveName(), amount,
-                currency.format((buying ? terms.buy() : terms.sell()) * amount), terms.coin().code());
+        int repeat = Math.min(amount, maximum(player, box, buying, sample));
+        long gross = (buying ? terms.buy() : terms.sell()) * amount;
+        long shown = buying ? gross : gross - PlayerShopConfig.tax(gross, taxPpm);
+        var summary = text.render(buying ? "purchased" : "supplied", sample.effectiveName(), amount,
+                currency.format(shown), terms.coin().code());
         views.open(player, "result", null, Map.of("shop", box.id().toString(), "version", Long.toString(box.version()),
                 "quantity", Integer.toString(amount), "side", buying ? "buy" : "sell", "sample", terms.sample(),
                 "repeat", Integer.toString(repeat), "inbox", Boolean.toString(buying)),
@@ -300,8 +331,9 @@ final class BoxViews {
     int confirm(Player player, UUID id) {
         var session = sessions.require(player.getUniqueId());
         var q = session.get(quote);
+        long ttlNanos = TimeUnit.SECONDS.toNanos(plugin.config().quoteTtlSeconds());
         if (q == null || !q.id().equals(id) || !session.remove(quote, q)
-                || System.nanoTime() - q.created() > TimeUnit.SECONDS.toNanos(30)) return plugin.feedback(player, "expired");
-        return plugin.confirm(player, q.box(), q.buying(), q.amount());
+                || System.nanoTime() - q.created() > ttlNanos) return plugin.feedback(player, "expired");
+        return plugin.confirm(player, q.box(), q.buying(), q.amount(), q.taxPpm());
     }
 }

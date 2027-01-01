@@ -51,4 +51,27 @@ final class NamedLongStateTest {
         state.decode(state.encode());
         assertEquals(Long.MAX_VALUE, state.get(0));
     }
+
+    @Test
+    void snapshotProducesCanonicalBytesAndStaysImmutableAfterMutations() {
+        var state = new NamedLongState(0x4f423401, layout("a", "b"));
+        state.set(0, 129);
+        state.set(1, 2);
+        state.credit("legacy", 11);
+
+        NamedLongState.Snapshot snap = state.snapshot();
+        byte[] expected = state.encode();
+
+        state.set(0, 999);
+        state.credit("legacy", 5);
+        state.bind(layout("b", "c"));
+        state.clear();
+
+        assertArrayEquals(expected, snap.encode());
+        var restored = new NamedLongState(0x4f423401, layout("a", "b", "legacy"));
+        restored.decode(snap.encode());
+        assertEquals(129, restored.get(0));
+        assertEquals(2, restored.get(1));
+        assertEquals(11, restored.get(2));
+    }
 }

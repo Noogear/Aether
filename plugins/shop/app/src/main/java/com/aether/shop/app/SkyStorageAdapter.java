@@ -26,7 +26,7 @@ final class SkyStorageAdapter implements IslandStorageParticipant, StorageBridge
     @Override public boolean standby() { return !sky.ready() && sky.profile() == null; }
 
     @Override public IslandStorageParticipant capture() {
-        return new SkyStorageAdapter(sky, bridge, bridge.participant);
+        return new SkyStorageAdapter(sky, bridge, bridge.coordinator());
     }
 
     @Override public CompletableFuture<Void> prepareRecovery(UUID island) {

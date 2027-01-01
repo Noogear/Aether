@@ -158,6 +158,17 @@ public final class ParticleFx {
     /** Coalesces multiple particle emissions within {@code work} into at most 1 Netty flush per viewer. */
     public int runInFrame(Runnable work) { return transport.runInFrame(work); }
 
+    /** Starts a batched particle emission anchored at {@code (cx, cy, cz)} sharing one shard hop and viewer scan. */
+    public ParticleBatch batch(UUID worldId, double cx, double cy, double cz, ParticleSpec spec) {
+        return new ParticleBatch(env, worldId, cx, cy, cz, spec, null);
+    }
+
+    public ParticleBatch batch(
+            UUID worldId, double cx, double cy, double cz, ParticleSpec spec, @Nullable Predicate<Player> viewerFilter
+    ) {
+        return new ParticleBatch(env, worldId, cx, cy, cz, spec, viewerFilter);
+    }
+
     /** Emits a single particle burst immediately on the caller thread (safe on shards or tick threads). */
     public int burst(World world, double x, double y, double z, ParticleSpec spec, BurstStyle style) {
         return burst(Objects.requireNonNull(world, "world").getUID(), x, y, z, spec, style, null);

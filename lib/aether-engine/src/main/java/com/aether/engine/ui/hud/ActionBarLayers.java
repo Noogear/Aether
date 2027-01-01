@@ -25,18 +25,27 @@ final class ActionBarLayers {
     boolean empty() { return winner == null; }
 
     @Nullable Component set(Layer layer, long now) {
+        put(layer);
+        return select(now);
+    }
+
+    @Nullable Component setAll(List<Layer> layers, long now) {
+        for (int i = 0, n = layers.size(); i < n; i++) put(layers.get(i));
+        return select(now);
+    }
+
+    private void put(Layer layer) {
         Key key = layer.key;
         if (competing == null) {
             if (single == null || single.key.equals(key)) {
                 single = layer;
-                return select(now);
+                return;
             }
             competing = new LinkedHashMap<>();
             competing.put(single.key, single);
             single = null;
         }
         competing.putLast(key, layer);
-        return select(now);
     }
 
     @Nullable Component remove(Layer expected, long now) {

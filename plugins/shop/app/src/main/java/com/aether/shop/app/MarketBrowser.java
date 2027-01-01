@@ -26,7 +26,7 @@ record MarketBrowser(ShopMarket market, AetherShopPlugin plugin) {
     ViewDataSource marketEntries(Player viewer, ShopCatalog snapshot, ShopSettlement shop, String query) {
         var visible = matches(viewer, snapshot, query);
         return ViewDataSource.syncSliced((ctx, offset, limit) -> ViewDataSource.mapPage(visible,
-                offset, limit, key -> product(viewer, snapshot, shop, key, ctx.menuId().equals("shop:search"))));
+                offset, limit, key -> product(viewer, snapshot, shop, key, market.views.isSearch(ctx.menuId()))));
     }
 
     List<String> matches(Player viewer, ShopCatalog snapshot, String query) {
@@ -48,18 +48,39 @@ record MarketBrowser(ShopMarket market, AetherShopPlugin plugin) {
         if (icon == null) return unavailable(viewer, key);
         var lines = new ArrayList<Component>();
         lines.add(market.messages.render("item-code", key));
-        if (snapshot.products().get(key).source() != null) {
+        var source = snapshot.products().get(key).source();
+        if (source != null) {
+            if (!edit) addTrendDetails(lines, snapshot, shop, key, source, index);
             lines.add(market.messages.render("volume", index.volume(snapshot, key, true), index.volume(snapshot, key, false)));
+            if (!edit) {
+                var spark = index.sparkline(snapshot, key);
+                if (!spark.isEmpty()) lines.add(market.messages.render("sparkline",
+                        com.aether.engine.text.SafeMiniMessage.deserialize(com.aether.engine.text.SafeMiniMessage.SafeProfile.COLOR_BASIC, spark)));
+            }
         }
         lines.add(Component.empty());
         lines.add(market.messages.render(edit ? "manage-hint" : "trend-hint"));
+        if (edit && source != null) lines.add(market.messages.render("manage-simulate-hint"));
         appendLore(viewer, icon, lines);
-        return Entry.extension(icon, click -> {
-            if (click.action() != MenuClick.Action.LEFT && !(edit && click.action() == MenuClick.Action.RIGHT)) return;
-            if (snapshot != market.catalog.get()) viewer.sendMessage(market.messages.render("expired"));
-            else if (edit) market.views.open(viewer, click.action() == MenuClick.Action.RIGHT ? "edit_sell" : "edit_buy", Map.of("product", key));
-            else market.views.reply(viewer, market.commands.contract(shop, key));
-        });
+        return Entry.extension(icon, click -> infoClick(click, snapshot, shop, key, edit));
+    }
+
+    private void addTrendDetails(List<Component> lines, ShopCatalog snapshot, ShopSettlement shop, String key,
+                                 ShopCatalog.Source source, WorthIndex index) {
+        int online = market.display.online();
+        int ratio = index.priceRatioPercent(snapshot, key, online);
+        if (ratio >= 0) lines.add(market.messages.render("price-ratio", ratio));
+        lines.add(market.messages.render("stock-median", index.available(source), Math.round(source.model().median())));
+    }
+
+    private void infoClick(MenuClick click, ShopCatalog snapshot, ShopSettlement shop, String key, boolean edit) {
+        var viewer = click.viewer();
+        var act = click.action();
+        if (act != MenuClick.Action.LEFT && !(edit && (act == MenuClick.Action.RIGHT || act == MenuClick.Action.SHIFT_LEFT))) return;
+        if (snapshot != market.catalog.get()) viewer.sendMessage(market.messages.render("expired"));
+        else if (!edit) market.views.reply(viewer, market.commands.contract(shop, key));
+        else if (act == MenuClick.Action.SHIFT_LEFT) market.views.open(viewer, "simulate", Map.of("product", key));
+        else market.views.open(viewer, act == MenuClick.Action.RIGHT ? "edit_sell" : "edit_buy", Map.of("product", key));
     }
 
     @org.jspecify.annotations.Nullable ItemStack sample(ShopCatalog snapshot, String key, Player viewer) {
@@ -83,7 +104,8 @@ record MarketBrowser(ShopMarket market, AetherShopPlugin plugin) {
             return search ? ShopSearch.hit(viewer, java.util.Objects.requireNonNull(entry.prototype()), key,
                     List.of(market.messages.render("missing-product", key))) : entry;
         }
-        int first = snapshot.minimumBatch(key, icon.getMaxStackSize());
+        int cap = market.maxTradeQuantity(icon);
+        int first = snapshot.minimumBatch(key, cap);
         var lines = prices(snapshot, shop, key);
         if (search) return ShopSearch.hit(viewer, icon, key, lines);
         lines.add(Component.empty());
@@ -91,7 +113,7 @@ record MarketBrowser(ShopMarket market, AetherShopPlugin plugin) {
             boolean canSell = snapshot.sellable(key, first);
             lines.add(canSell ? market.messages.render("trade-hint", first) : market.messages.render("purchase-hint"));
             lines.add(market.messages.render("quantity-hint", first));
-            if (canSell || snapshot.saleBatch(key, icon.getMaxStackSize(), 0) > 0) lines.add(market.messages.render("max-hint"));
+            if (canSell || snapshot.saleBatch(key, cap, 0) > 0) lines.add(market.messages.render("max-hint"));
         } else lines.add(market.messages.render("no-batch"));
         appendLore(viewer, icon, lines);
         return Entry.extension(icon, click -> choose(click, snapshot, key, first));
@@ -152,7 +174,8 @@ record MarketBrowser(ShopMarket market, AetherShopPlugin plugin) {
             player.sendMessage(market.messages.render("missing-product", key));
             return null;
         }
-        var counts = catalog.batches(key, template.getMaxStackSize());
+        int stackSize = template.getMaxStackSize();
+        var counts = catalog.batches(key, market.maxTradeQuantity(template));
         if (counts.isEmpty()) {
             player.sendMessage(market.messages.render("no-batch"));
             return null;
@@ -160,26 +183,31 @@ record MarketBrowser(ShopMarket market, AetherShopPlugin plugin) {
         var icon = template.clone();
         appendLore(player, icon, prices(catalog, shop, key));
         ShopViewItems.picker(view, icon, counts);
-        var presets = presets(counts);
+        var presets = presets(counts, stackSize);
         view.source("shop:presets", ViewDataSource.sync(_ -> presets));
-        int stack = counts.length() - 1;
+        int stack = counts.previousSetBit(Math.min(stackSize, counts.length() - 1));
+        int quickBuy = stack > 0 ? stack : counts.length() - 1;
         return ViewDataSource.sync(ctx -> {
             int count = ShopViewItems.amount(ctx);
-            return List.of(direction(player, catalog, key, count, Side.BUY, stack),
-                    direction(player, catalog, key, count, Side.SELL, stack));
+            return List.of(direction(player, catalog, key, count, Side.BUY, quickBuy),
+                    direction(player, catalog, key, count, Side.SELL, quickBuy));
         });
     }
 
-    // 常用的八分之一组、四分之一组、半组。向下取整批，省去与最小档重合的选项。
-    private static List<Entry> presets(BitSet counts) {
+    // 单组内取 1/8、1/4、1/2 组；多组时取 1 组、4 组、9 组（向下取整批，省略重合项）。
+    private static List<Entry> presets(BitSet counts, int stackSize) {
         var result = new ArrayList<Entry>(3);
+        int max = counts.length() - 1;
         int last = counts.nextSetBit(1);
-        for (int divisor = 8; divisor >= 2; divisor /= 2) {
-            int amount = counts.previousSetBit((counts.length() - 1) / divisor);
+        int[] targets = max > stackSize
+                ? new int[]{stackSize, stackSize * 4, stackSize * 9}
+                : new int[]{max / 8, max / 4, max / 2};
+        for (int target : targets) {
+            int amount = counts.previousSetBit(Math.min(max, target));
             if (amount <= last) {
                 result.add(Entry.of(null, Map.of("qty.enabled", "false")));
             } else {
-                result.add(Entry.of(ItemStack.of(Material.PAPER, amount),
+                result.add(Entry.of(ItemStack.of(Material.PAPER, Math.min(amount, 64)),
                         Map.of("qty.enabled", "true", "qty.target", Integer.toString(amount))));
                 last = amount;
             }

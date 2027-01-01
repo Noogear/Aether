@@ -50,6 +50,9 @@ public final class OneBlockContainerVault {
         public int insertAmount(ItemStack template, int amount);
         public @Nullable ItemStack[] snapshotAll();
         public byte[] serializeAsBytes();
+        default byte[] serializeOrEmpty() {
+            return OneBlockContainerVault.isEmpty(this) ? OneBlockLiveProgress.EMPTY_BLOB : serializeAsBytes();
+        }
         public void loadFromBytes(byte[] bytes);
         public void invalidateAndFreeze();
         public DrainResult drainAndFreeze(@Nullable World world, int x, int y, int z);
@@ -73,6 +76,10 @@ public final class OneBlockContainerVault {
         @Override public int insertAmount(ItemStack template, int amount) { return delegate.insertAmount(template, amount); }
         @Override public @Nullable ItemStack[] snapshotAll() { return delegate.snapshotSlice(0, delegate.size()); }
         @Override public byte[] serializeAsBytes() { return delegate.serializeAsBytes(); }
+        @Override public byte[] serializeOrEmpty() {
+            @Nullable ItemStack[] snapshot = snapshotAll();
+            return hasItems(snapshot) ? ItemStack.serializeItemsAsBytes(snapshot) : OneBlockLiveProgress.EMPTY_BLOB;
+        }
         @Override public void loadFromBytes(byte[] bytes) { delegate.loadFromBytes(bytes); }
         @Override public void invalidateAndFreeze() { delegate.invalidateAndFreeze(); }
         @Override public DrainResult drainAndFreeze(@Nullable World world, int x, int y, int z) {
@@ -239,9 +246,7 @@ public final class OneBlockContainerVault {
      */
     public void handleClose(OneBlockLiveProgress live, ContainerHandle inv, @Nullable OneBlockProgressStore store) {
         if (inv.isFrozen()) return;
-        if (!live.consumeContainerBlobDirty() && live.containerBlob() != null) return;
-        byte[] blob = isEmpty(inv) ? OneBlockLiveProgress.EMPTY_BLOB : inv.serializeAsBytes();
-        live.updateContainerState(live.stage(), blob);
+        if (!live.syncContainerBlob(inv, live.containerBlob() == null)) return;
         if (store != null) store.markDirty(live);
     }
 
@@ -295,10 +300,13 @@ public final class OneBlockContainerVault {
 
     public static boolean isEmpty(ContainerHandle inv) {
         if (inv.isLit()) return false;
-        @Nullable ItemStack[] snapshot = inv.snapshotAll();
+        return !hasItems(inv.snapshotAll());
+    }
+
+    static boolean hasItems(@Nullable ItemStack[] snapshot) {
         for (ItemStack item : snapshot) {
-            if (item != null && !item.isEmpty()) return false;
+            if (item != null && !item.isEmpty()) return true;
         }
-        return true;
+        return false;
     }
 }

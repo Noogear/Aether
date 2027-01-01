@@ -7,3 +7,7 @@ dependencies:
   server:
     AetherLib: { load: BEFORE, required: true, join-classpath: true }
     AetherShop: { load: BEFORE, required: true, join-classpath: true }
+permissions:
+  aethershop.boxes.unlimited:
+    description: 'Bypass personal and region chest-shop count limits.'
+    default: false

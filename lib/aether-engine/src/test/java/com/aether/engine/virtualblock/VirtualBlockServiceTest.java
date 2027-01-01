@@ -20,9 +20,13 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
+import net.minecraft.network.protocol.game.ClientboundLevelEventPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.ServerGamePacketListener;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
@@ -399,5 +403,37 @@ final class VirtualBlockServiceTest {
         assertEquals(Material.GRASS_BLOCK, Materials.match("grass-block"));
         assertEquals(Material.GRASS_BLOCK, Materials.matchNormalized("grassblock"));
         assertNull(Materials.match("ce:default:ruby_ore"));
+    }
+
+    @Test
+    void breakBundleCombinesOverrideUpdateAckAndEffectIntoSinglePacket() {
+        BlockPos pos = new BlockPos(4, 70, -6);
+        BlockState broken = Blocks.COBBLESTONE.defaultBlockState();
+        BlockData nextMask = CraftBlockData.createData(Blocks.IRON_ORE.defaultBlockState());
+        Packet<ClientGamePacketListener> clearOverride = new ClientboundUpdateAttributesPacket(1, List.of());
+
+        ClientboundBundlePacket full = VirtualBlockHandler.buildBreakBundle(
+                pos, 42, broken, VirtualBlockProvider.BreakOutcome.vanilla(nextMask, true), clearOverride
+        );
+        List<Packet<? super ClientGamePacketListener>> subs = new ArrayList<>();
+        full.subPackets().forEach(subs::add);
+        assertEquals(4, subs.size());
+        assertSame(clearOverride, subs.get(0));
+        assertEquals(Blocks.IRON_ORE.defaultBlockState(),
+                assertInstanceOf(ClientboundBlockUpdatePacket.class, subs.get(1)).getBlockState());
+        assertEquals(42, assertInstanceOf(ClientboundBlockChangedAckPacket.class, subs.get(2)).sequence());
+        assertInstanceOf(ClientboundLevelEventPacket.class, subs.get(3));
+
+        ClientboundBundlePacket minimal = VirtualBlockHandler.buildBreakBundle(
+                pos, 43, broken,
+                new VirtualBlockProvider.BreakOutcome(null, List.of(), false, 0, false, false, true),
+                null
+        );
+        subs.clear();
+        minimal.subPackets().forEach(subs::add);
+        assertEquals(2, subs.size());
+        assertEquals(Blocks.BEDROCK.defaultBlockState(),
+                assertInstanceOf(ClientboundBlockUpdatePacket.class, subs.get(0)).getBlockState());
+        assertEquals(43, assertInstanceOf(ClientboundBlockChangedAckPacket.class, subs.get(1)).sequence());
     }
 }

@@ -2,6 +2,7 @@ package com.aether.shop.app;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.ConfigHandle;
+import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSync;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ReloadReport;
@@ -27,16 +28,20 @@ import java.util.concurrent.CompletableFuture;
 /** 仅在启动或全局调度器上读取配方。磁盘工作线程只接触不可变快照。 */
 final class PaperRecipes implements Listener {
     private static final String FILE = "settings/emc_overrides.yml";
+    private static final String CATALOG_LOCK = "catalog";
     private final AetherShopPlugin plugin;
     private final ItemRegistry items;
     private final KeyedCoalescer<String> refresh;
+    private final ConfigHandle<Settings> settings;
     private java.util.function.Supplier<ShopCatalog> catalog;
-    private final KeyedCoalescer.Ordered<String> edits = new KeyedCoalescer.Ordered<>();
+    private final KeyedCoalescer.Ordered<String> reloads = new KeyedCoalescer.Ordered<>();
 
     PaperRecipes(AetherShopPlugin plugin) {
         this.plugin = plugin;
         items = plugin.get(ItemRegistry.class);
         refresh = plugin.scheduler().asyncCoalescer(250, KeyedCoalescer.Mode.DEBOUNCE_TRAILING);
+        settings = ConfigHandle.ofCodec("shop-emc", plugin.getDataPath().resolve(FILE), EmcRecipes.CODEC)
+                .defaultResource(() -> plugin.getResource(FILE)).syncMode(YamlSync.SyncMode.CREATE_ONLY).build();
     }
 
     void listen(java.util.function.Supplier<ShopCatalog> catalog) {
@@ -63,19 +68,18 @@ final class PaperRecipes implements Listener {
     }
 
     private Settings read() {
-        return ConfigHandle.ofCodec("shop-emc", plugin.getDataPath().resolve(FILE), EmcRecipes.CODEC)
-                .defaultResource(() -> plugin.getResource(FILE)).syncMode(YamlSync.SyncMode.CREATE_ONLY).build().get();
+        return EmcRecipes.CODEC.decodeOrThrow(YamlLoader.loadFile(settings.file()));
     }
 
     CompletableFuture<EmcRecipes> scan() {
         return plugin.io(BackgroundIoExecutor.IoDomain.DISK).supply(this::read)
-                .thenCompose(settings -> plugin.scheduler().supplyGlobal(() -> capture(settings)));
+                .thenCompose(current -> plugin.scheduler().supplyGlobal(() -> capture(current)));
     }
 
-    CompletableFuture<ReloadReport> reload() { return ordered(plugin::reloadComponentsAsync); }
+    CompletableFuture<ReloadReport> reload() { return serializeReload(plugin::reloadComponentsAsync); }
 
-    CompletableFuture<ReloadReport> ordered(java.util.function.Supplier<CompletableFuture<ReloadReport>> action) {
-        return edits.submit(FILE, action);
+    CompletableFuture<ReloadReport> serializeReload(java.util.function.Supplier<CompletableFuture<ReloadReport>> action) {
+        return reloads.submit(CATALOG_LOCK, action);
     }
 
     private EmcRecipes capture(Settings settings) {

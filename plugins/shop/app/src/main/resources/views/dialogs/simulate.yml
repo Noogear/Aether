@@ -24,6 +24,7 @@ inputs:
     display:
       label: '${product}'
       max-length: 100
+      initial: '{arg.product}'
   currency:
     source: 'shop:currencies'
     inputs:

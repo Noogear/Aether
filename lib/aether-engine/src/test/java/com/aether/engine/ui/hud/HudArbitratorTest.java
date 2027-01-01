@@ -5,6 +5,7 @@ import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.HudOutput;
 import com.aether.engine.internal.SessionInternalAccess;
 import com.aether.engine.session.AetherSession;
+import com.aether.engine.ui.hud.HudArbitrator.ActionBarSpec;
 import com.aether.engine.ui.hud.HudArbitrator.BossBarSpec;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.key.Key;
@@ -435,6 +436,25 @@ final class HudArbitratorTest {
         hud.close();
         assertTrue(visible.isEmpty());
         assertEquals(List.of(a, Component.empty()), messages);
+        assertIdle();
+    }
+
+    @Test void batchedActionBarsEmitSingleWinningPacketAndPreserveCoveredLayers() {
+        Key mid = Key.key("test", "mid");
+        Component c = Component.text("C");
+        assertTrue(hud.setActionBars(login, List.of(
+                new ActionBarSpec(base, 1, a, 3000),
+                new ActionBarSpec(top, 10, b, 1000),
+                new ActionBarSpec(mid, 5, c, 2000)
+        )));
+        f.drain();
+        assertEquals(List.of(b), messages);
+        advance(1000);
+        assertEquals(List.of(b, c), messages);
+        advance(1000);
+        assertEquals(List.of(b, c, a), messages);
+        advance(1000);
+        assertEquals(List.of(b, c, a, Component.empty()), messages);
         assertIdle();
     }
 }

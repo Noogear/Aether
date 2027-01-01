@@ -1,6 +1,5 @@
 package com.aether.shop.app;
 
-import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SqlSession;
 import com.aether.shop.api.MarketQuote;
 import com.aether.shop.app.ShopIntent.Order;
@@ -13,8 +12,8 @@ import java.util.UUID;
 /** 库存、可退空间和个人额度随意图一起提交。恢复只读取已登记的原料明细和原窗口。 */
 record MarketResources(List<Move> moves, List<Stock> observations, List<Limit> limits, long expires) {
     record Stock(String pool, long available, long held, long revision, long bought, long sold, double offset, long sampled) {
-        Stock(String pool, long available, long held, long revision, long bought, long sold) {
-            this(pool, available, held, revision, bought, sold, 0, 0);
+        static Stock initial(String pool, long available) {
+            return new Stock(pool, available, 0, 0, 0, 0, 0, 0);
         }
 
         double pricingOffset(ShopCatalog.Source source, long now) {
@@ -27,7 +26,9 @@ record MarketResources(List<Move> moves, List<Stock> observations, List<Limit> l
             if (units <= 0) throw new IllegalArgumentException("Invalid stock movement");
         }
     }
+
     record Usage(String key, long count, long gross) {}
+
     record Limit(Usage observed, @Nullable Usage opposite, long maximum, long gross) {
         void check(int count) {
             if (count > maximum - observed.count()) throw new StaleOffer(observed.key());
@@ -52,52 +53,42 @@ record MarketResources(List<Move> moves, List<Stock> observations, List<Limit> l
         return result;
     }
 
-    static SchemaMigration schema() {
-        return new SchemaMigration(2, "Versioned inventory allocations and rotation counters", List.of(
-                "CREATE INDEX shop_pool_history ON shop_tx_intents(pool_id,kind)",
-                "ALTER TABLE shop_stock ADD COLUMN bought INTEGER NOT NULL DEFAULT 0 CHECK(typeof(bought)='integer' AND bought>=0)",
-                "ALTER TABLE shop_stock ADD COLUMN sold INTEGER NOT NULL DEFAULT 0 CHECK(typeof(sold)='integer' AND sold>=0)",
-                "ALTER TABLE shop_stock ADD COLUMN revision INTEGER NOT NULL DEFAULT 0",
-                "ALTER TABLE shop_stock ADD COLUMN held INTEGER NOT NULL DEFAULT 0 CHECK(typeof(held)='integer' AND held>=0)",
-                "ALTER TABLE shop_tx_intents ADD COLUMN settled_ms INTEGER",
-                "UPDATE shop_tx_intents SET settled_ms=updated_ms WHERE state IN ('SETTLED','REFUNDING')",
-                "CREATE INDEX shop_recent ON shop_tx_intents(settled_ms)",
-                "ALTER TABLE shop_tx_intents ADD COLUMN plan_id TEXT",
-                """
-                CREATE TABLE shop_moves (op_id TEXT NOT NULL REFERENCES shop_tx_intents(op_id),
-                  pool_id TEXT NOT NULL REFERENCES shop_stock(pool_id), units INTEGER NOT NULL CHECK(units>0),
-                  PRIMARY KEY(op_id,pool_id))
-                """,
-                """
-                CREATE TABLE shop_quota (quota_key TEXT PRIMARY KEY,
-                  used INTEGER NOT NULL CHECK(used>=0 AND typeof(used)='integer'),
-                  gross INTEGER NOT NULL CHECK(gross>=0 AND typeof(gross)='integer'))
-                """,
-                """
-                CREATE TABLE shop_quota_moves (op_id TEXT NOT NULL REFERENCES shop_tx_intents(op_id),
+    static List<String> ddl() {
+        return List.of("""
+                CREATE TABLE shop_stock (
+                  pool_id TEXT PRIMARY KEY,
+                  available INTEGER NOT NULL CHECK(typeof(available)='integer' AND available >= 0),
+                  held INTEGER NOT NULL DEFAULT 0 CHECK(typeof(held)='integer' AND held >= 0),
+                  revision INTEGER NOT NULL DEFAULT 0,
+                  bought INTEGER NOT NULL DEFAULT 0 CHECK(typeof(bought)='integer' AND bought >= 0),
+                  sold INTEGER NOT NULL DEFAULT 0 CHECK(typeof(sold)='integer' AND sold >= 0),
+                  price_offset REAL NOT NULL DEFAULT 0,
+                  price_ms INTEGER NOT NULL DEFAULT 0)
+                """, """
+                CREATE TABLE shop_moves (
+                  op_id TEXT NOT NULL REFERENCES shop_tx_intents(op_id),
+                  pool_id TEXT NOT NULL REFERENCES shop_stock(pool_id),
+                  units INTEGER NOT NULL CHECK(units > 0),
+                  PRIMARY KEY(op_id, pool_id))
+                """, """
+                CREATE TABLE shop_quota (
+                  quota_key TEXT PRIMARY KEY,
+                  used INTEGER NOT NULL CHECK(used >= 0 AND typeof(used)='integer'),
+                  gross INTEGER NOT NULL CHECK(gross >= 0 AND typeof(gross)='integer'))
+                """, """
+                CREATE TABLE shop_quota_moves (
+                  op_id TEXT NOT NULL REFERENCES shop_tx_intents(op_id),
                   quota_key TEXT NOT NULL REFERENCES shop_quota(quota_key),
-                  gross INTEGER NOT NULL, PRIMARY KEY(op_id,quota_key))
-                """,
-                "CREATE INDEX shop_quota_progress ON shop_quota_moves(quota_key,op_id)",
-                """
-                INSERT INTO shop_moves SELECT op_id,pool_id,quantity FROM shop_tx_intents
-                """,
-                """
-                UPDATE shop_stock SET bought=(SELECT COALESCE(SUM(quantity),0) FROM shop_tx_intents
-                  WHERE pool_id=shop_stock.pool_id AND kind='BUY' AND state NOT IN ('ROLLED_BACK','FROZEN')),
-                  sold=(SELECT COALESCE(SUM(quantity),0) FROM shop_tx_intents
-                  WHERE pool_id=shop_stock.pool_id AND kind='SELL' AND state NOT IN ('ROLLED_BACK','FROZEN')),
-                  held=(SELECT COALESCE(SUM(t.quantity),0) FROM shop_tx_intents t
-                  LEFT JOIN shop_items i ON t.delivery_ticket_id=i.op_id WHERE t.pool_id=shop_stock.pool_id
-                  AND (t.state IN ('INIT','TAKING_ITEM','HELD','PAYING','PENDING_RECONCILE','REFUNDING')
-                  OR (t.kind='BUY' AND t.state='SETTLED' AND i.state IN ('READY','GIVING','FROZEN'))))
-                """));
+                  gross INTEGER NOT NULL,
+                  PRIMARY KEY(op_id, quota_key))
+                """, "CREATE INDEX shop_quota_progress ON shop_quota_moves(quota_key, op_id)");
     }
 
     static Stock read(SqlSession s, String key, long initial) {
         var row = s.queryOne("SELECT available,held,revision,bought,sold,price_offset,price_ms FROM shop_stock WHERE pool_id=?",
-                p -> p.setString(1, key), r -> new Stock(key, r.getLong(1), r.getLong(2), r.getLong(3), r.getLong(4), r.getLong(5), r.getDouble(6), r.getLong(7)));
-        return row == null ? new Stock(key, initial, 0, 0, 0, 0) : row;
+                p -> p.setString(1, key), r -> new Stock(key, r.getLong(1), r.getLong(2), r.getLong(3),
+                        r.getLong(4), r.getLong(5), r.getDouble(6), r.getLong(7)));
+        return row == null ? Stock.initial(key, initial) : row;
     }
 
     static Usage usage(SqlSession s, String key) {
@@ -133,14 +124,14 @@ record MarketResources(List<Move> moves, List<Stock> observations, List<Limit> l
                 .setLong(4, buy ? 0 : units).setDouble(5, move.offset()).setLong(6, move.sampled())
                 .setString(7, stock.pool()).setLong(8, stock.revision()).setLong(9, stock.available()).setLong(10, stock.held()));
         if (updated != 1) throw new StaleOffer(stock.pool());
-        s.update("INSERT INTO shop_moves VALUES (?,?,?)", p -> p.setString(1, q.operation().toString())
+        s.update("INSERT INTO shop_moves(op_id,pool_id,units) VALUES (?,?,?)", p -> p.setString(1, q.operation().toString())
                 .setString(2, stock.pool()).setLong(3, units));
     }
 
     private static void takeLimit(SqlSession s, MarketQuote quote, Limit limit) {
         reserveLimit(s, quote, limit);
-        s.update("INSERT INTO shop_quota_moves VALUES (?,?,?)", p -> p.setString(1, quote.operation().toString())
-                .setString(2, limit.observed().key()).setLong(3, limit.gross()));
+        s.update("INSERT INTO shop_quota_moves(op_id,quota_key,gross) VALUES (?,?,?)",
+                p -> p.setString(1, quote.operation().toString()).setString(2, limit.observed().key()).setLong(3, limit.gross()));
     }
 
     void reserveMatch(SqlSession s, MarketQuote q) {
@@ -154,8 +145,9 @@ record MarketResources(List<Move> moves, List<Stock> observations, List<Limit> l
         }
         var personal = limits.getFirst();
         reserveLimit(s, q, personal);
-        s.update("INSERT INTO shop_auto_sales VALUES (?,?,?,?)", p -> p.setString(1, q.operation().toString())
-                .setString(2, personal.observed().key()).setInt(3, q.quantity()).setLong(4, personal.gross()));
+        s.update("INSERT INTO shop_auto_sales(op,quota_key,quantity,gross) VALUES (?,?,?,?)",
+                p -> p.setString(1, q.operation().toString()).setString(2, personal.observed().key())
+                        .setInt(3, q.quantity()).setLong(4, personal.gross()));
     }
 
     private static void reserveLimit(SqlSession s, MarketQuote quote, Limit limit) {
@@ -164,7 +156,7 @@ record MarketResources(List<Move> moves, List<Stock> observations, List<Limit> l
         if (opposite != null && !opposite.equals(usage(s, opposite.key()))) throw new StaleOffer(opposite.key());
         limit.check(quote.quantity());
         long gross = Math.addExact(before.gross(), limit.gross());
-        s.update("INSERT INTO shop_quota VALUES (?,0,0) ON CONFLICT(quota_key) DO NOTHING",
+        s.update("INSERT INTO shop_quota(quota_key,used,gross) VALUES (?,0,0) ON CONFLICT(quota_key) DO NOTHING",
                 p -> p.setString(1, before.key()));
         int changed = s.update("""
                 UPDATE shop_quota SET used=used+?,gross=? WHERE quota_key=? AND used=? AND gross=?

@@ -2,6 +2,7 @@ package com.aether.shop.app;
 
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
+import com.aether.core.math.MoneyMath128;
 import com.aether.gameplay.economy.CurrencyRegistry;
 import com.aether.shop.domain.*;
 import org.jspecify.annotations.Nullable;
@@ -63,12 +64,12 @@ final class MarketCodecs {
                 "Unknown currency");
         YamlCodec<ProgressiveSellSchedule.Bracket> bracket = mapping("Expected sell tier", r -> {
             var until = r.opt("until", POSITIVE, Long.MAX_VALUE);
-            var retain = r.req("retain-ppm", intRange(0, 1_000_000));
+            var retain = r.req("retain-ppm", intRange(0, MoneyMath128.PPM_ONE));
             var other = r.optNullable("overflow", coin);
-            int rate = other == null ? 0 : r.opt("rate-ppm", intRange(1, Integer.MAX_VALUE), 1_000_000);
+            int rate = other == null ? 0 : r.opt("rate-ppm", intRange(1, Integer.MAX_VALUE), MoneyMath128.PPM_ONE);
             r.rejectUnknownKeys();
             if (r.hasErrors()) return null;
-            return new ProgressiveSellSchedule.Bracket(until, retain, other == null ? "" : other,
+            return new ProgressiveSellSchedule.Bracket(until, retain, other,
                     other == null ? 0 : registry.find(other).scale(), rate);
         });
         var schedule = YamlCodec.record(coin.required("currency"), listOf(bracket).required("tiers"),
@@ -81,7 +82,7 @@ final class MarketCodecs {
             var target = r.opt("contract-target", POSITIVE, 0L);
             var bonus = r.opt("contract-bonus-bps", intRange(0, 90_000), 0);
             var rotation = r.optNullable("rotation", ROTATION);
-            var stageBonus = r.opt("stage-bonus-bps", intRange(0, 10000), 0);
+            var stageBonus = r.opt("stage-bonus-bps", intRange(0, MoneyMath128.BPS_ONE), 0);
             r.rejectUnknownKeys();
             return r.hasErrors() ? null : new ShopCatalog.Policy(window, buy, sell, tiers, target, bonus, rotation, stageBonus);
         });

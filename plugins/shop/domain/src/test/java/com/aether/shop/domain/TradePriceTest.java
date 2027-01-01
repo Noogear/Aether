@@ -12,6 +12,6 @@ final class TradePriceTest {
         assertThrows(IllegalArgumentException.class, () -> TradePrice.calculate(1, 100, 0, false));
         assertThrows(ArithmeticException.class, () -> TradePrice.calculate(Long.MAX_VALUE, 10_000, 1, true));
         assertThrows(ArithmeticException.class, () -> new LiquidityPool(Flat.INSTANCE, 1).price(Long.MAX_VALUE, 0, 0, 2,
-                false, new PricingCurve.Frame(1, 0, 1, 0, 0, 0, 0, 0)));
+                false, new PricingCurve.Frame(1, 0, 1, 0, 0, 0, 0, 0), 0));
     }
 }

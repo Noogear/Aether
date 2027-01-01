@@ -148,6 +148,11 @@ public final class DatabasePool implements AutoCloseable {
         return migrate(config.poolName(), migrations);
     }
 
+    /** Executes pending forward migrations atomically and idempotently under {@code namespace} on the pool IO bulkhead. */
+    public CompletableFuture<Integer> migrateAsync(String namespace, List<SchemaMigration> migrations) {
+        return io.supply(() -> migrate(namespace, migrations));
+    }
+
     /** Executes pending forward migrations atomically and idempotently under {@code namespace}. */
     public int migrate(String namespace, List<SchemaMigration> migrations) {
         Objects.requireNonNull(namespace, "namespace");

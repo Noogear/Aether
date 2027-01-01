@@ -50,12 +50,13 @@ final class ShoppingFlowTest extends ShopFixture {
     }
 
     @Test void bidChoicesAreUniqueAndCannotOverflowOrExceedBuyout() {
-        assertEquals(List.of(150L, 165L, 225L), ShopDialogs.suggestions(150, 0));
-        assertEquals(List.of(150L, 151L), ShopDialogs.suggestions(150, 151));
-        assertEquals(List.of(150L), ShopDialogs.suggestions(150, 150));
-        assertEquals(List.of(1L, 2L), ShopDialogs.suggestions(1, 0));
-        assertEquals(List.of(Long.MAX_VALUE - 1, Long.MAX_VALUE), ShopDialogs.suggestions(Long.MAX_VALUE - 1, 0));
-        assertThrows(IllegalArgumentException.class, () -> ShopDialogs.suggestions(4, 3));
+        var steps = it.unimi.dsi.fastutil.ints.IntList.of(1000, 5000);
+        assertEquals(List.of(150L, 165L, 225L), ShopDialogs.suggestions(150, 0, steps));
+        assertEquals(List.of(150L, 151L), ShopDialogs.suggestions(150, 151, steps));
+        assertEquals(List.of(150L), ShopDialogs.suggestions(150, 150, steps));
+        assertEquals(List.of(1L, 2L), ShopDialogs.suggestions(1, 0, steps));
+        assertEquals(List.of(Long.MAX_VALUE - 1, Long.MAX_VALUE), ShopDialogs.suggestions(Long.MAX_VALUE - 1, 0, steps));
+        assertThrows(IllegalArgumentException.class, () -> ShopDialogs.suggestions(4, 3, steps));
     }
 
     @Test void stockPersonalAllowanceAndHeldItemsBoundTheSameQuoteWithoutTakingAnything() {
@@ -140,5 +141,94 @@ final class ShoppingFlowTest extends ShopFixture {
         assertEquals("paid", receipt.join());
         assertNull(ShopCheckout.repeatPricing(() -> { throw new IllegalStateException("scheduler stopped"); }, errors::add).join());
         assertEquals(2, errors.size());
+    }
+
+    @Test void spreadGuardClampsExternalEventDiscountsAndBonusesToNoArbitrage() {
+        var catalog = ShopCatalog.codec(ledger.currencies()).decodeOrThrow(YamlLoader.parseString("""
+                stone:
+                  item: STONE
+                  pool: guard_pool
+                  initial-stock: 100
+                  funding: ROUTED
+                  buy: {coins: 100}
+                  sell: {coins: 60}
+                  tax-ppm: 0
+                """));
+        var ctx = ExecutionContext.create();
+        var buyQuoter = load(catalog, Side.BUY);
+        var buyPlan = buyQuoter.select(ctx).plan();
+        var discounted = buyQuoter.priceChecked(ctx, buyPlan, 5000);
+        assertTrue(discounted.quote().amounts().get(coin) >= 60L);
+        var sellQuoter = load(catalog, Side.SELL);
+        var sellPlan = sellQuoter.select(ctx).plan();
+        var boosted = sellQuoter.priceChecked(ctx, sellPlan, 30000);
+        assertTrue(boosted.quote().amounts().get(coin) <= 100L);
+        assertEquals(List.of(100L, 105L, 120L),
+                ShopDialogs.suggestions(100, 0, it.unimi.dsi.fastutil.ints.IntList.of(500, 2000)));
+        assertFalse(ShopCatalog.spreadInverted(java.util.Map.of("coins", 80L), java.util.Map.of("coins", 80L)));
+        assertTrue(ShopCatalog.spreadInverted(java.util.Map.of("coins", 81L), java.util.Map.of("coins", 80L)));
+        int clampedFactor = SpreadClamp.clamp(f -> java.util.Map.of(coin, 60L * f / 10_000L),
+                java.util.Map.of(coin, 100L), false, 30_000);
+        assertTrue(60L * clampedFactor / 10_000L <= 100L);
+        assertTrue(60L * (clampedFactor + 1) / 10_000L > 100L);
+    }
+
+    @Test void reservationQueueWaitsFairlyAndPartialBasketVoidsOnlySkippedSlots() {
+        var locks = new ResourceReservationManager(() -> 500);
+        var gate = new CompletableFuture<String>();
+        var first = locks.submit(List.of("pool:hot"), () -> gate);
+        var second = locks.submit(List.of("pool:hot"), () -> CompletableFuture.completedFuture("ok"));
+        assertFalse(second.isDone());
+        gate.complete("first");
+        assertEquals("first", first.join());
+        assertEquals("ok", second.join());
+        var quickTimeout = new ResourceReservationManager(() -> 30);
+        var blocker = new CompletableFuture<Void>();
+        var held = quickTimeout.submit(List.of("pool:busy"), () -> blocker);
+        var timedOut = quickTimeout.submit(List.of("pool:busy"), () -> CompletableFuture.completedFuture("late"));
+        assertThrows(java.util.concurrent.CompletionException.class, timedOut::join);
+        blocker.complete(null);
+        held.join();
+        var basket = new BasketSettlement(shop, player);
+        var a = new BasketSettlement.StagedItem(UUID.randomUUID(), "keep");
+        var b = new BasketSettlement.StagedItem(UUID.randomUUID(), "skip");
+        var kept = basket.acquirePartial(List.of(a, b), () -> {
+            var bits = new java.util.BitSet(2);
+            bits.set(0);
+            return CompletableFuture.completedFuture(bits);
+        }).join();
+        assertEquals(1, kept.size());
+        assertEquals(a, kept.getFirst().stack());
+    }
+
+    @Test void worthIndexEstimatesMultiProductBasketAndSparkline() {
+        var catalog = ShopCatalog.codec(ledger.currencies()).decodeOrThrow(YamlLoader.parseString("""
+                stone:
+                  item: STONE
+                  pool: est_stone
+                  initial-stock: 100
+                  funding: ROUTED
+                  buy: {coins: 100}
+                  sell: {coins: 50}
+                  tax-ppm: 0
+                iron:
+                  item: IRON_INGOT
+                  pool: est_iron
+                  initial-stock: 100
+                  funding: ROUTED
+                  buy: {coins: 200}
+                  sell: {coins: 100}
+                  tax-ppm: 0
+                  curve: {type: HYPERBOLIC, median: 50, min: 0.5, max: 2.0}
+                """));
+        var counts = new it.unimi.dsi.fastutil.objects.Object2IntLinkedOpenHashMap<String>();
+        counts.put("stone", 10);
+        counts.put("iron", 2);
+        var estimate = journal.index().estimateSell(catalog, counts, ledger.currencies(), 1);
+        assertFalse(estimate.partial());
+        assertTrue(estimate.totals().get(coin) > 500L);
+        assertEquals(-1, journal.index().priceRatioPercent(catalog, "stone", 1));
+        assertEquals(50, journal.index().priceRatioPercent(catalog, "iron", 1));
+        assertFalse(journal.index().sparkline(catalog, "iron").isEmpty());
     }
 }

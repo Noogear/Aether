@@ -9,7 +9,7 @@ layout:
   - '.........'
   - '.........'
   - '.........'
-  - '<HFRp#IX>'
+  - '<HFRpAIX>'
 icons:
   '.':
     source: 'shop:entries'
@@ -42,8 +42,9 @@ icons:
     actions: { left: ['open: reload_catalog'] }
   'p':
     display: { material: PAPER, name: '<white>${page}</white>', lore: ['${page-management}'] }
-  '#':
-    display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  'A':
+    display: { material: EMERALD, name: '<green>${create_product}</green>', lore: ['${create-product-tip}'] }
+    actions: { left: ['open: create_product'] }
   'I':
     display: { material: ENDER_CHEST, name: '<green>${inbox}</green>', lore: ['${inbox-tip}'] }
     actions: { left: ['open: inbox'] }

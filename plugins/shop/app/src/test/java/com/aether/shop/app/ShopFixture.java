@@ -43,7 +43,7 @@ abstract class ShopFixture {
         var currencies = new CurrencyRegistry(List.of(spec(coin, true), spec(dust, false)));
         ledger = EconomyFixture.open(scope, economy, io, currencies);
         journal = new ShopJournal(db, new ShopDatabase(db).migrate(), new WorthIndex());
-        shop = new ShopSettlement(journal, ledger, io, new ResourceReservationManager());
+        shop = new ShopSettlement(journal, ledger, io, new ResourceReservationManager(() -> 1500));
     }
 
     static CurrencySpec spec(CurrencyId coin, boolean primary) {

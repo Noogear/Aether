@@ -344,7 +344,7 @@ public final class YamlSync {
         }
     }
 
-    private static Yaml newCommentAwareYaml() {
+    static Yaml newCommentAwareYaml() {
         LoaderOptions loader = YamlLoader.newHardenedLoaderOptions();
         loader.setProcessComments(true);
         DumperOptions dumper = new DumperOptions();

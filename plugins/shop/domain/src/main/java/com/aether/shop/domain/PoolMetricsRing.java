@@ -1,16 +1,23 @@
 package com.aether.shop.domain;
 
-import java.util.Arrays;
+import com.aether.core.math.MoneyMath128;
 
-/** 仅用于展示。首个自然小时按剩余时长估算，报价和限额均读取独立的持久化计数。 */
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/** 仅用于展示的 24 小时成交环形统计。报价与限额一律读取独立的持久化计数。 */
 public final class PoolMetricsRing {
     private static final long HOUR = 3_600_000L;
     private final long[] hours = new long[25];
     private final long[] bought = new long[25];
     private final long[] sold = new long[25];
     private long latest = Long.MIN_VALUE;
-    private double average;
-    private long sampleAt = Long.MIN_VALUE;
+
+    /** 单个等宽时间分桶的买卖成交量与归一化高度等级（{@code 0..levels-1}）。 */
+    public record Bucket(long bought, long sold, int level) {
+        public long total() { return MoneyMath128.saturatingAdd(bought, sold); }
+    }
 
     public PoolMetricsRing() {
         Arrays.fill(hours, Long.MIN_VALUE);
@@ -28,7 +35,7 @@ public final class PoolMetricsRing {
             sold[index] = 0;
         }
         long[] values = buy ? bought : sold;
-        values[index] = com.aether.core.math.MoneyMath128.saturatingAdd(values[index], quantity);
+        values[index] = MoneyMath128.saturatingAdd(values[index], quantity);
     }
 
     public synchronized double volume(long now, boolean buy) {
@@ -42,12 +49,35 @@ public final class PoolMetricsRing {
         return sum;
     }
 
-    public synchronized double sample(long now, int players) {
-        if (players < 0) throw new IllegalArgumentException("Negative player count");
-        if (now <= sampleAt) return average;
-        if (sampleAt == Long.MIN_VALUE) average = players;
-        else average += (players - average) * -Math.expm1((sampleAt - (double) now) / (24 * HOUR));
-        sampleAt = now;
-        return average;
+    /** 汇总最近 24 小时按等宽分桶的纯数据快照，调用方可自由渲染为终端或 MiniMessage 走势图。 */
+    public synchronized List<Bucket> buckets(long now, int columns, int levels) {
+        if (columns < 1 || columns > 24 || 24 % columns != 0 || levels < 2) {
+            throw new IllegalArgumentException("Invalid bucket grid");
+        }
+        long current = Math.floorDiv(now, HOUR);
+        int span = 24 / columns;
+        long[] buyCols = new long[columns];
+        long[] sellCols = new long[columns];
+        long peak = 0;
+        for (int c = 0; c < columns; c++) {
+            long start = current - 23L + (long) c * span;
+            for (int h = 0; h < span; h++) {
+                long hour = start + h;
+                int idx = Math.floorMod(hour, hours.length);
+                if (hours[idx] != hour) continue;
+                buyCols[c] = MoneyMath128.saturatingAdd(buyCols[c], bought[idx]);
+                sellCols[c] = MoneyMath128.saturatingAdd(sellCols[c], sold[idx]);
+            }
+            peak = Math.max(peak, MoneyMath128.saturatingAdd(buyCols[c], sellCols[c]));
+        }
+        var result = new ArrayList<Bucket>(columns);
+        int top = levels - 1;
+        for (int c = 0; c < columns; c++) {
+            long total = MoneyMath128.saturatingAdd(buyCols[c], sellCols[c]);
+            int level = total == 0 || peak == 0 ? 0
+                    : (int) Math.min(top, MoneyMath128.multiplyDiv(total, top, peak, MoneyMath128.Rounding.CEIL));
+            result.add(new Bucket(buyCols[c], sellCols[c], level));
+        }
+        return List.copyOf(result);
     }
 }

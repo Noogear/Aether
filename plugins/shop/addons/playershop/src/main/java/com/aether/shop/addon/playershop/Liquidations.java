@@ -4,8 +4,10 @@ import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.shop.api.RegionLiquidationCoordinator;
 import com.aether.shop.api.ShopStorage;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,7 +56,7 @@ final class Liquidations implements RegionLiquidationCoordinator {
 
     private CompletableFuture<Void> mount(List<BoxStore.Saved> rows) {
         return plugin.scheduler().supplyGlobal(() -> {
-            var pending = new java.util.ArrayList<CompletableFuture<Void>>(rows.size());
+            var pending = new ArrayList<CompletableFuture<Void>>(rows.size());
             for (var row : rows) {
                 var ready = completedFuture(row).thenCompose(index::bind).handle((v, error) -> {
                     if (error != null) plugin.getSLF4JLogger().error("Shop {} isolated during mount", row.box().id(), error);
@@ -165,11 +167,11 @@ final class Liquidations implements RegionLiquidationCoordinator {
         return db.pool().writeVoidAsync(s -> {
             for (var row : batch) db.settle(s, row, time);
         }).thenCompose(v -> {
-            var releases = new java.util.ArrayList<CompletableFuture<Void>>();
+            var releases = new ArrayList<CompletableFuture<Void>>();
             for (var row : batch) {
                 var box = row.box();
                 if ("TRANSFER".equals(row.state())) {
-                    var next = new Box(box.id(), UUID.fromString(row.successor()), box.island(),
+                    var next = new Box(box.id(), Objects.requireNonNull(row.successor()), box.island(),
                             box.address(), box.terms(), box.version() + 1);
                     if (index.find(box.id()) != null) index.change(box, next, false);
                 } else {
@@ -201,6 +203,6 @@ final class Liquidations implements RegionLiquidationCoordinator {
 
     private CompletableFuture<Void> quarantine(BoxStore db, BoxStore.Pending row) {
         return db.freezeUnknown(row).thenRun(() ->
-                plugin.getSLF4JLogger().warn("Review container {} operation {} via /ashop audit", row.box().id(), row.operation()));
+                plugin.getSLF4JLogger().warn("Container {} operation {} quarantined for admin audit", row.box().id(), row.operation()));
     }
 }

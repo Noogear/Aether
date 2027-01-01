@@ -1,0 +1,14 @@
+# 箱子店成交税率（ppm，从收款方扣除进入系统税户，例如 20000 = 2%，0 表示免税）。
+tax-ppm: 0
+# 每名玩家默认最多可开设的箱子店数量（支持 LuckPerms 元数据 aethershop_boxes 与权限 aethershop.boxes.<N> / aethershop.boxes.unlimited）。
+default-player-limit: 16
+# 每个空岛/区域默认最多可开设的箱子店数量（经 RegionQuotaService 聚合，键名 shop_boxes）。
+default-region-limit: 32
+# 单名玩家视野内的箱子店悬浮价签预算上限（1-256）。
+hologram-budget: 48
+# 悬浮价签可见半径（格，4-64）。
+hologram-radius: 24
+# 单笔箱子店交易允许的最大组数（1-36）。
+max-trade-stacks: 36
+# 报价确认有效期（秒，5-300）。
+quote-ttl-seconds: 30

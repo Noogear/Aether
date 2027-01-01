@@ -47,7 +47,7 @@ final class EmcRecipesTest {
 
     private CompositePoolQuoter.Offer quote(ShopCatalog catalog, Side side) {
         var query = new CompositePoolQuoter.Query(UUID.randomUUID(), UUID.randomUUID(), "plate", side, 1, 100, 1, null);
-        var stocks = Map.of("stone", new Stock("stone", 4096, 0, 0, 0, 0), "iron", new Stock("iron", 2048, 0, 0, 0, 0));
+        var stocks = Map.of("stone", Stock.initial("stone", 4096), "iron", Stock.initial("iron", 2048));
         var data = new CompositePoolQuoter.Snapshot(stocks, new Usage("buy", 0, 0), new Usage("sell", 0, 0), null, Long.MAX_VALUE);
         return new CompositePoolQuoter(catalog, registry, query, data).select(ExecutionContext.create());
     }
@@ -117,7 +117,7 @@ final class EmcRecipesTest {
         var catalog = ShopCatalog.codec(registry).decodeOrThrow(YamlLoader.parseString(source.replace("slots: 2", "slots: 1")));
         var query = new CompositePoolQuoter.Query(UUID.randomUUID(), UUID.randomUUID(), "item", Side.SELL, 1, 1, 1, null);
         var limit = new MarketResources.Limit(new Usage("window", 0, 0), null, 100, 0);
-        var snap = new CompositePoolQuoter.Snapshot(Map.of("rock", new Stock("rock", 20, 0, 0, 0, 0)),
+        var snap = new CompositePoolQuoter.Snapshot(Map.of("rock", Stock.initial("rock", 20)),
                 new Usage("b", 0, 0), new Usage("s", 0, 0), limit, Long.MAX_VALUE);
         var offer = new CompositePoolQuoter(catalog, registry, query, snap).select(ExecutionContext.create());
         assertEquals(100, offer.quote().amounts().get(CurrencyId.COINS));
@@ -157,8 +157,8 @@ final class EmcRecipesTest {
         var price = index.reference(catalog, "amethyst", Side.SELL, registry, 1);
         assertTrue(price.contains("$2.00 coins"), price);
         assertTrue(price.contains("$1 stardust"), price);
-        var low = new WorthIndex.Change(new Stock("iron", 8192, 0, 2, 0, 0), 1, 0);
-        var old = new WorthIndex.Change(new Stock("iron", 512, 0, 1, 0, 0), 1, 0);
+        var low = new WorthIndex.Change(new Stock("iron", 8192, 0, 2, 0, 0, 0, 0), 1, 0);
+        var old = new WorthIndex.Change(new Stock("iron", 512, 0, 1, 0, 0, 0, 0), 1, 0);
         index.publish(List.of(old), false, false);
         String first = index.reference(catalog, "iron", Side.BUY, registry, 1);
         index.publish(List.of(low), false, false);

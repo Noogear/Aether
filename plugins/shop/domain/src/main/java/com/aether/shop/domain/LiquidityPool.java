@@ -30,10 +30,6 @@ public record LiquidityPool(PricingCurve curve, double median, long shortageMs, 
         return effectiveStock(stock + previous, median, now - sampled, shortageMs, surplusMs) - stock;
     }
 
-    public long price(long unit, int scale, long stock, long quantity, boolean buy, PricingCurve.Frame frame) {
-        return price(unit, scale, stock, quantity, buy, frame, 0);
-    }
-
     public long price(long unit, int scale, long stock, long quantity, boolean buy, PricingCurve.Frame frame, double offset) {
         if (unit <= 0 || quantity <= 0 || stock < 0) throw new IllegalArgumentException("Invalid quantity or stock");
         long end = buy ? stock - quantity : Math.addExact(stock, quantity);

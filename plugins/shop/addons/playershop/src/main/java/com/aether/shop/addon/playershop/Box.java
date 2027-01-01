@@ -1,10 +1,11 @@
 package com.aether.shop.addon.playershop;
 
-import com.aether.shop.api.ShopItems;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.item.InventoryOps;
 import com.aether.engine.item.NativeContainers;
 import com.aether.gameplay.economy.CurrencyId;
+import com.aether.shop.api.ShopItems;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.inventory.Inventory;
@@ -38,6 +39,12 @@ record Box(UUID id, UUID owner, @Nullable UUID island, Address address, Terms te
                 Math.incrementExact(version));
     }
 
+    Box reconcile(Address nextAddress) {
+        return new Box(id, owner, island, nextAddress,
+                new Terms(terms.sample(), terms.coin(), terms.buy(), terms.sell(), true),
+                Math.incrementExact(version));
+    }
+
     Box expand(long adjacent) {
         var a = address;
         if (a.main() != a.other() || PackedPos.blockY(adjacent) != a.y()
@@ -55,7 +62,7 @@ record Box(UUID id, UUID owner, @Nullable UUID island, Address address, Terms te
 
     /** 原版槽位顺序由朝向决定，与登记时的坐标排序不同。 */
     static long[] parts(World expected, Inventory inventory) {
-        var positions = new it.unimi.dsi.fastutil.longs.LongArrayList(2);
+        var positions = new LongArrayList(2);
         var kind = InventoryOps.forEachBlockPosition(inventory, (world, x, y, z) -> {
             if (!expected.equals(world)) throw new IllegalStateException("Mixed worlds");
             positions.add(PackedPos.packBlock(x, y, z));
@@ -81,7 +88,7 @@ record Box(UUID id, UUID owner, @Nullable UUID island, Address address, Terms te
         var result = new ArrayList<Slot>();
         for (int i = 0; i < inventory.getSize(); i++) {
             var item = inventory.getItem(i);
-            if (item != null && !item.isEmpty()) result.add(new Slot(i, ShopItems.encode(item)));
+            if (item != null && !item.isEmpty()) result.add(new Slot(i, ShopItems.encodeBundle(item, item.getAmount())));
         }
         return List.copyOf(result);
     }

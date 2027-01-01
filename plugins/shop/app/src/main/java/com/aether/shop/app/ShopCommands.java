@@ -1,31 +1,43 @@
 package com.aether.shop.app;
 
-import com.aether.shop.api.ShopItems;
+import com.aether.core.db.DatabasePool;
 import com.aether.core.kernel.ReloadReport;
+import com.aether.core.math.MoneyMath128;
 import com.aether.gameplay.command.AetherBrigadier;
+import com.aether.gameplay.economy.EconomyLedgerService;
+import com.aether.gameplay.player.ItemTransferLedger;
 import com.aether.gameplay.player.ItemTransferLedger.Ticket;
 import com.aether.shop.api.MarketQuote.Side;
+import com.aether.shop.api.ShopAccess;
+import com.aether.shop.api.ShopItems;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.LongArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
 import io.papermc.paper.command.brigadier.argument.ArgumentTypes;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.entity.Player;
 
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 /** 玩家按报价令牌确认，管理员按操作号追查或按票据号一次性裁决。 */
 record ShopCommands(AetherShopPlugin plugin, ShopMarket market, AdminShopEditor editor, PaperRecipes recipes) {
+    private static final long DEFAULT_INITIAL_STOCK = 1024L;
+
     void register(Commands dispatcher) {
-        dispatcher.register(Commands.literal("shop").requires(AetherBrigadier.requirePlayerWithPermission(ShopMarket.USE))
+        var quick = new ShopQuickCommands(plugin, market);
+        dispatcher.register(Commands.literal("shop").requires(AetherBrigadier.requirePlayerWithPermission(ShopAccess.USE))
                 .executes(ctx -> {
                     market.open(player(ctx));
                     return 1;
@@ -33,8 +45,9 @@ record ShopCommands(AetherShopPlugin plugin, ShopMarket market, AdminShopEditor 
                 .then(Commands.literal("contract").then(Commands.argument("product", StringArgumentType.word())
                         .suggests(AetherBrigadier.suggestStrings(market::products))
                         .executes(c -> run(c, shop -> contract(shop, StringArgumentType.getString(c, "product"))))))
-                .then(Commands.literal("inbox").executes(c -> market.views.open(player(c), "inbox", java.util.Map.of()) ? 1 : 0))
-                .then(Commands.literal("basket").executes(c -> market.basket(player(c)) ? 1 : 0))
+                .then(Commands.literal("inbox").executes(c -> market.views.open(player(c), "inbox", Map.of()) ? 1 : 0))
+                .then(Commands.literal("basket").executes(c -> market.basket(player(c), false) ? 1 : 0))
+                .then(Commands.literal("worth").executes(c -> run(c, s -> quick.worth(s, player(c)))))
                 .then(quote("buy", Side.BUY)).then(quote("sell", Side.SELL))
                 .then(Commands.literal("confirm").then(Commands.argument("id", ArgumentTypes.uuid())
                         .executes(c -> run(c, s -> market.confirm(s, player(c), id(c)).thenApply(ShopMarket.Receipt::message)))))
@@ -44,8 +57,16 @@ record ShopCommands(AetherShopPlugin plugin, ShopMarket market, AdminShopEditor 
                 .then(Commands.literal("claim").then(Commands.argument("id", ArgumentTypes.uuid())
                         .executes(c -> run(c, s -> market.claim(s, player(c), id(c))))))
                 .build(), market.messages.text(null, "cmd-shop"));
-        dispatcher.register(Commands.literal("sell").requires(AetherBrigadier.requirePlayerWithPermission(ShopMarket.USE))
-                .executes(c -> market.basket(player(c)) ? 1 : 0).build(), market.messages.text(null, "cmd-sell"));
+        dispatcher.register(Commands.literal("sell").requires(AetherBrigadier.requirePlayerWithPermission(ShopAccess.USE))
+                .executes(c -> market.basket(player(c), false) ? 1 : 0)
+                .then(Commands.literal("all").executes(c -> quick.sellAll(player(c))))
+                .then(Commands.literal("hand").executes(c -> quick.sellHand(player(c), 0, false))
+                        .then(Commands.literal("max").executes(c -> quick.sellHand(player(c), 1, true)))
+                        .then(Commands.argument("quantity", IntegerArgumentType.integer(1))
+                                .executes(c -> quick.sellHand(player(c), IntegerArgumentType.getInteger(c, "quantity"), false))))
+                .build(), market.messages.text(null, "cmd-sell"));
+        dispatcher.register(Commands.literal("worth").requires(AetherBrigadier.requirePlayerWithPermission(ShopAccess.USE))
+                .executes(c -> run(c, s -> quick.worth(s, player(c)))).build(), market.messages.text(null, "cmd-worth"));
         admin(dispatcher);
     }
 
@@ -92,11 +113,20 @@ record ShopCommands(AetherShopPlugin plugin, ShopMarket market, AdminShopEditor 
     }
 
     private void admin(Commands dispatcher) {
-        dispatcher.register(Commands.literal("ashop").requires(AetherBrigadier.requirePermission("aethershop.admin"))
+        dispatcher.register(Commands.literal("ashop").requires(AetherBrigadier.requirePermission(ShopAccess.ADMIN))
                 .then(Commands.literal("emc").executes(c -> run(c, s -> editor.diagnose(s.ledger().currencies()))))
                 .then(Commands.literal("price").then(Commands.argument("product", StringArgumentType.word())
                         .suggests(AetherBrigadier.suggestStrings(market::products))
                         .then(price("buy", Side.BUY)).then(price("sell", Side.SELL))))
+                .then(addProductCmd()).then(addHandCmd())
+                .then(Commands.literal("tax").then(Commands.argument("product", StringArgumentType.word())
+                        .suggests(AetherBrigadier.suggestStrings(market::products))
+                        .then(Commands.argument("ppm", IntegerArgumentType.integer(0, MoneyMath128.PPM_ONE - 1))
+                                .executes(c -> run(c, s -> setTax(s, StringArgumentType.getString(c, "product"),
+                                        IntegerArgumentType.getInteger(c, "ppm")))))))
+                .then(Commands.literal("remove").then(Commands.argument("product", StringArgumentType.word())
+                        .suggests(AetherBrigadier.suggestStrings(market::products))
+                        .executes(c -> run(c, s -> removeProduct(s, StringArgumentType.getString(c, "product"))))))
                 .then(Commands.literal("audit").executes(c -> audit(c, 1))
                         .then(Commands.argument("page", IntegerArgumentType.integer(1))
                                 .executes(c -> audit(c, IntegerArgumentType.getInteger(c, "page")))))
@@ -122,10 +152,50 @@ record ShopCommands(AetherShopPlugin plugin, ShopMarket market, AdminShopEditor 
                 .build(), market.messages.text(null, "cmd-admin"));
     }
 
+    private LiteralArgumentBuilder<CommandSourceStack> addProductCmd() {
+        return Commands.literal("add").then(Commands.argument("id", StringArgumentType.word())
+                .then(Commands.argument("item", StringArgumentType.word())
+                        .then(addPrices((c, coin, buy, sell, stock) -> new AdminShopEditor.NewProduct(
+                                StringArgumentType.getString(c, "id"), StringArgumentType.getString(c, "item"),
+                                coin, buy, sell, stock)))));
+    }
+
+    private LiteralArgumentBuilder<CommandSourceStack> addHandCmd() {
+        return Commands.literal("addhand").requires(s -> s.getSender() instanceof Player)
+                .then(Commands.argument("id", StringArgumentType.word())
+                        .then(addPrices((c, coin, buy, sell, stock) -> {
+                            var hand = player(c).getInventory().getItemInMainHand();
+                            if (hand.isEmpty()) throw new IllegalArgumentException("Empty hand");
+                            return new AdminShopEditor.NewProduct(StringArgumentType.getString(c, "id"),
+                                    market.identify(hand), coin, buy, sell, stock);
+                        })));
+    }
+
+    @FunctionalInterface private interface ProductSpecFactory {
+        AdminShopEditor.NewProduct build(CommandContext<CommandSourceStack> c, String coin, long buy, long sell, long stock);
+    }
+
+    private RequiredArgumentBuilder<CommandSourceStack, String> addPrices(ProductSpecFactory factory) {
+        return Commands.argument("currency", StringArgumentType.word())
+                .suggests(AetherBrigadier.suggestStrings(this::currencyCodes))
+                .then(Commands.argument("buy", LongArgumentType.longArg(1))
+                        .then(Commands.argument("sell", LongArgumentType.longArg(1))
+                                .executes(c -> run(c, s -> addProduct(s, factory.build(c, StringArgumentType.getString(c, "currency"),
+                                        LongArgumentType.getLong(c, "buy"), LongArgumentType.getLong(c, "sell"), DEFAULT_INITIAL_STOCK))))
+                                .then(Commands.argument("stock", LongArgumentType.longArg(0))
+                                        .executes(c -> run(c, s -> addProduct(s, factory.build(c, StringArgumentType.getString(c, "currency"),
+                                                LongArgumentType.getLong(c, "buy"), LongArgumentType.getLong(c, "sell"),
+                                                LongArgumentType.getLong(c, "stock"))))))));
+    }
+
+    private List<String> currencyCodes() {
+        return plugin.get(EconomyLedgerService.class).currencies()
+                .all().stream().map(c -> c.id().code()).toList();
+    }
+
     private LiteralArgumentBuilder<CommandSourceStack> price(String key, Side side) {
         return Commands.literal(key).then(Commands.argument("currency", StringArgumentType.word())
-                .suggests(AetherBrigadier.suggestStrings(() -> plugin.get(com.aether.gameplay.economy.EconomyLedgerService.class)
-                        .currencies().all().stream().map(c -> c.id().code()).toList()))
+                .suggests(AetherBrigadier.suggestStrings(this::currencyCodes))
                 .then(Commands.argument("minor", LongArgumentType.longArg(1)).executes(c -> {
                     var change = new AdminShopEditor.Change(StringArgumentType.getString(c, "product"), side,
                             StringArgumentType.getString(c, "currency"), LongArgumentType.getLong(c, "minor"));
@@ -141,6 +211,21 @@ record ShopCommands(AetherShopPlugin plugin, ShopMarket market, AdminShopEditor 
     CompletableFuture<Component> price(ShopSettlement shop, AdminShopEditor.Change change) {
         return editor.edit(change, shop.ledger().currencies()).thenApply(report -> report instanceof ReloadReport.Success
                 ? market.messages.render("edited", change.product()) : reloadFailed(report));
+    }
+
+    CompletableFuture<Component> addProduct(ShopSettlement shop, AdminShopEditor.NewProduct spec) {
+        return editor.add(spec, shop.ledger().currencies()).thenApply(report -> report instanceof ReloadReport.Success
+                ? market.messages.render("product-added", spec.id()) : reloadFailed(report));
+    }
+
+    CompletableFuture<Component> setTax(ShopSettlement shop, String product, int ppm) {
+        return editor.setTax(product, ppm, shop.ledger().currencies()).thenApply(report -> report instanceof ReloadReport.Success
+                ? market.messages.render("tax-updated", product, ppm) : reloadFailed(report));
+    }
+
+    CompletableFuture<Component> removeProduct(ShopSettlement shop, String product) {
+        return editor.remove(product, shop.ledger().currencies()).thenApply(report -> report instanceof ReloadReport.Success
+                ? market.messages.render("product-removed", product) : reloadFailed(report));
     }
 
     private Component reloadFailed(ReloadReport report) {
@@ -159,7 +244,7 @@ record ShopCommands(AetherShopPlugin plugin, ShopMarket market, AdminShopEditor 
     }
 
     private int mail(CommandContext<CommandSourceStack> c, int page) {
-        int size = com.aether.gameplay.player.ItemTransferLedger.PAGE_SIZE;
+        int size = ItemTransferLedger.PAGE_SIZE;
         var viewer = player(c);
         return run(c, s -> s.journal().items().readyForOwner(viewer.getUniqueId(), (page - 1L) * size, size)
                 .thenCompose(rows -> plugin.scheduler().supplyOnEntity(viewer, () -> mailPage(rows, size, page))));
@@ -221,19 +306,19 @@ record ShopCommands(AetherShopPlugin plugin, ShopMarket market, AdminShopEditor 
         if (rows.isEmpty()) text.appendNewline().append(market.messages.render("none-admin"));
         for (var row : rows) {
             text.appendNewline().append(market.messages.render("audit-ticket", row.id(), row.state(), row.owner(),
-                    row.scope(), row.slot(), row.actor(), java.time.Instant.ofEpochMilli(row.updatedMs()), row.review()));
+                    row.scope(), row.slot(), row.actor(), Instant.ofEpochMilli(row.updatedMs()), row.review()));
         }
         return text.build();
     }
 
-    private Component mailPage(com.aether.core.db.DatabasePool.Page<Ticket> slice, int size, int page) {
+    private Component mailPage(DatabasePool.Page<Ticket> slice, int size, int page) {
         var rows = slice.rows();
         if (rows.isEmpty() && page == 1) return market.inbox("none");
         var text = Component.text().append(market.inbox("mail-page", page));
         for (var row : rows) {
-            var item = ShopItems.decode(row.payload());
-            text.appendNewline().append(market.messages.render("mail-line", item.effectiveName(), item.getAmount())
-                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/shop claim " + row.id())));
+            var bundle = ShopItems.decodeBundle(row.payload());
+            text.appendNewline().append(market.messages.render("mail-line", bundle.sample().effectiveName(), bundle.quantity())
+                    .clickEvent(ClickEvent.runCommand("/shop claim " + row.id())));
         }
         if (page > 1) text.appendNewline().append(mailLink("mail-prev", page - 1));
         if ((long) page * size < slice.total()) text.appendNewline().append(mailLink("mail-next", page + 1));
@@ -241,7 +326,7 @@ record ShopCommands(AetherShopPlugin plugin, ShopMarket market, AdminShopEditor 
     }
 
     private Component mailLink(String key, int page) {
-        return market.messages.render(key).clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/shop mail " + page));
+        return market.messages.render(key).clickEvent(ClickEvent.runCommand("/shop mail " + page));
     }
 
     private static String reviewer(CommandContext<CommandSourceStack> context) {

@@ -14,11 +14,11 @@ import com.aether.shop.api.MarketQuote.Side;
 import com.aether.shop.app.ShopIntent.Ids;
 import com.aether.shop.app.ShopIntent.Order;
 import com.aether.shop.app.ShopIntent.Phase;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import org.jspecify.annotations.Nullable;
 
-import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
-
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -28,7 +28,7 @@ record ShopJournal(DatabasePool pool, ItemTransferLedger items, WorthIndex index
     private record Outcome(ShopIntent intent, List<WorthIndex.Change> changes) {}
     private static final String SELECT = """
             SELECT op_id, ledger_tx_id, refund_tx_id, withdrawal_ticket_id, delivery_ticket_id,
-                   player_uuid, kind, item_snapshot_b64, quantity, state FROM shop_tx_intents
+                   player_uuid, kind, item_sample_b64, quantity, state FROM shop_tx_intents
             """;
 
     ShopIntent begin(Order order, @Nullable UUID held) {
@@ -38,27 +38,28 @@ record ShopJournal(DatabasePool pool, ItemTransferLedger items, WorthIndex index
             var op = quote.operation();
             boolean buy = quote.side() == Side.BUY;
             var ticket = held;
+            String bundle = order.bundlePayload();
             if (held != null) {
                 if (buy) throw new IllegalArgumentException("Cannot buy with a staged item");
-                items.consumeHeld(s, held, player, op.toString(), "basket", order.payload());
+                items.consumeHeld(s, held, player, op.toString(), "basket", bundle);
             } else if (!buy) {
-                ticket = items.reserve(s, player, op.toString(), "sell", order.payload());
+                ticket = items.reserve(s, player, op.toString(), "sell", bundle);
             }
             String withdrawal = Objects.toString(ticket, null);
             var phase = buy ? Phase.INIT : held == null ? Phase.TAKING_ITEM : Phase.HELD;
             s.update("""
                     INSERT INTO shop_tx_intents(op_id,ledger_tx_id,refund_tx_id,kind,player_uuid,island_id,
-                       product_id,pool_id,expected_version,funding,item_snapshot_b64,quantity,withdrawal_ticket_id,state,updated_ms,plan_id)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       product_id,expected_version,funding,item_sample_b64,quantity,withdrawal_ticket_id,state,updated_ms,plan_id)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """, p -> p.setString(1, op.toString()).setString(2, UUID.randomUUID().toString())
                     .setString(3, UUID.randomUUID().toString()).setString(4, quote.side().name()).setString(5, player.toString())
-                    .setString(6, Objects.toString(order.island(), null)).setString(7, quote.product()).setString(8, order.resources().moves().getFirst().stock().pool())
-                    .setString(9, quote.catalogEpoch().toString()).setString(10, quote.funding().name())
-                    .setString(11, order.payload()).setInt(12, quote.quantity()).setString(13, withdrawal)
-                    .setString(14, phase.name()).setLong(15, System.currentTimeMillis()).setString(16, quote.planId()));
+                    .setString(6, Objects.toString(order.island(), null)).setString(7, quote.product())
+                    .setString(8, quote.catalogEpoch().toString()).setString(9, quote.funding().name())
+                    .setString(10, order.sample()).setInt(11, quote.quantity()).setString(12, withdrawal)
+                    .setString(13, phase.name()).setLong(14, System.currentTimeMillis()).setString(15, quote.planId()));
             order.resources().reserve(s, order);
             ShopRewards.stage(s, quote, order.rewards());
-            quote.amounts().forEach((coin, amount) -> s.update("INSERT INTO shop_prices VALUES (?,?,?)",
+            quote.amounts().forEach((coin, amount) -> s.update("INSERT INTO shop_prices(op_id,currency,total) VALUES (?,?,?)",
                     p -> p.setString(1, op.toString()).setString(2, coin.code()).setLong(3, amount)));
             return load(s, op);
         });
@@ -79,7 +80,7 @@ record ShopJournal(DatabasePool pool, ItemTransferLedger items, WorthIndex index
             if (intent.phase() != Phase.TAKING_ITEM) throw new IllegalStateException("Unexpected withdrawal");
             UUID id = Objects.requireNonNull(intent.ids().withdrawal());
             if (removed) {
-                items.consumeWithdrawal(s, id, intent.player(), intent.op().toString(), "sell", intent.payload());
+                items.consumeWithdrawal(s, id, intent.player(), intent.op().toString(), "sell", intent.bundlePayload());
             } else if (!items.transition(s, id, State.TAKING, State.VOID, intent.player().toString())) {
                 throw new IllegalStateException("Missing withdrawal " + id);
             }
@@ -99,13 +100,14 @@ record ShopJournal(DatabasePool pool, ItemTransferLedger items, WorthIndex index
         pool.writeTransactionVoid(s -> {
             verifyPrices(s, intent, transfer.deltas());
             change(s, intent, Phase.PAYING, null);
-            transfer.deltas().forEach((key, delta) -> s.update("INSERT INTO shop_postings VALUES (?,?,?,?,?)",
+            transfer.deltas().forEach((key, delta) -> s.update(
+                    "INSERT INTO shop_postings(op_id,account_type,owner_key,currency,delta) VALUES (?,?,?,?,?)",
                     p -> p.setString(1, intent.op().toString()).setInt(2, key.account().type().code())
                             .setString(3, key.account().ownerKey()).setString(4, key.currency().code()).setLong(5, delta)));
         });
     }
 
-    private static void verifyPrices(SqlSession s, ShopIntent intent, java.util.Map<BalanceKey, Long> deltas) {
+    private static void verifyPrices(SqlSession s, ShopIntent intent, Map<BalanceKey, Long> deltas) {
         var totals = new Object2LongOpenHashMap<CurrencyId>();
         s.forEachRow("SELECT currency,total FROM shop_prices WHERE op_id=?", p -> p.setString(1, intent.op().toString()),
                 row -> totals.put(CurrencyId.of(row.getString(1)), row.getLong(2)));
@@ -157,9 +159,9 @@ record ShopJournal(DatabasePool pool, ItemTransferLedger items, WorthIndex index
         var outcome = pool.writeTransaction(s -> {
             UUID ticket = null;
             if (paid && intent.buying()) {
-                ticket = items.issueReady(s, intent.player(), intent.op().toString(), "purchase", intent.payload());
+                ticket = items.issueReady(s, intent.player(), intent.op().toString(), "purchase", intent.bundlePayload());
             } else if (!paid && !intent.buying()) {
-                ticket = items.issueReady(s, intent.player(), intent.op().toString(), "return", intent.payload());
+                ticket = items.issueReady(s, intent.player(), intent.op().toString(), "return", intent.bundlePayload());
             }
             MarketResources.finish(s, intent, paid);
             ShopRewards.settled(s, intent, paid);
@@ -201,7 +203,7 @@ record ShopJournal(DatabasePool pool, ItemTransferLedger items, WorthIndex index
         return outcome.intent();
     }
 
-    record Review(boolean applied, @org.jspecify.annotations.Nullable UUID box) {}
+    record Review(boolean applied, @Nullable UUID box) {}
 
     Review review(UUID ticket, boolean give, String reviewer) {
         return pool.writeTransaction(s -> {

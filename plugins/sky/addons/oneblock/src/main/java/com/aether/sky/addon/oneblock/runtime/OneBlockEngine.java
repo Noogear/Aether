@@ -9,21 +9,17 @@ import com.aether.sky.addon.oneblock.storage.OneBlockLiveProgress;
 import com.aether.sky.addon.oneblock.storage.OneBlockProgressStore;
 import com.aether.sky.addon.oneblock.storage.OneBlockRun;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import com.aether.core.execution.ConditionExpr;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.virtualblock.VirtualBlockProvider;
 import com.aether.engine.virtualblock.VirtualBlockService;
 import com.aether.engine.virtualblock.VirtualWorkstationKind;
 import com.aether.sky.addon.oneblock.runtime.OneBlockBlockCache.ResolvedCustom;
-import com.aether.sky.addon.oneblock.stage.OneBlockConfig.BlockEntry;
 import com.aether.sky.addon.oneblock.stage.OneBlockConfig.ContainerSpec;
 import com.aether.sky.addon.oneblock.stage.OneBlockConfig.PhaseConfig;
 import com.aether.sky.addon.oneblock.stage.OneBlockConfig.Settings;
 import com.aether.sky.addon.oneblock.runtime.OneBlockProgress.StageView;
-import com.aether.sky.addon.oneblock.stage.OneBlockSpreadConfig.SpreadConfig;
 import com.aether.sky.addon.oneblock.stage.OneBlockSpreadConfig.SpreadRule;
-import com.aether.sky.addon.oneblock.stage.OneBlockStageModel.StageEntry;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyService;
 import net.kyori.adventure.text.Component;
@@ -44,7 +40,6 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -82,6 +77,7 @@ public final class OneBlockEngine implements VirtualBlockProvider {
     private final Map<UUID, List<Registration>> islandAnchors = new ConcurrentHashMap<>();
     private volatile Map<UUID, World> worlds = Map.of();
     private final OneBlockFeedback feedback;
+    private final OneBlockViewResolver views;
     private final AtomicInteger configGen = new AtomicInteger(1);
 
     public OneBlockEngine(
@@ -97,6 +93,7 @@ public final class OneBlockEngine implements VirtualBlockProvider {
         this.actions = Objects.requireNonNull(collaborators.actions(), "actions");
         this.messages = Objects.requireNonNull(messages, "messages");
         this.feedback = new OneBlockFeedback(messages, collaborators.hud());
+        this.views = new OneBlockViewResolver(this.blockCache, this.actions, this.messages);
         this.configs = Objects.requireNonNull(configs, "configs");
         this.storeSupplier = Objects.requireNonNull(storeSupplier, "storeSupplier");
         onConfigReloaded();
@@ -168,24 +165,58 @@ public final class OneBlockEngine implements VirtualBlockProvider {
     public @Nullable BlockData resolveMask(
             UUID worldId, int x, int y, int z, UUID viewerId, @Nullable Player viewer
     ) {
+        return resolveMaskInternal(worldId, x, y, z, viewerId, viewer, false);
+    }
+
+    @Override
+    public @Nullable BlockData resolveAuthoritativeMask(
+            World world, int x, int y, int z, Player viewer
+    ) {
+        return resolveMaskInternal(world.getUID(), x, y, z, viewer.getUniqueId(), viewer, true);
+    }
+
+    private @Nullable BlockData resolveMaskInternal(
+            UUID worldId, int x, int y, int z, UUID viewerId, @Nullable Player viewer, boolean authoritative
+    ) {
         Island island = sky.at(worldId, x, z);
-        if (island == null) return null;
-        int gen = configGen.get();
-        long epoch = blockCache.currentEpoch();
+        World world = island == null ? null : worlds.get(worldId);
+        if (island == null || world == null) return null;
         OneBlockProgressStore store = storeSupplier.get();
-        World world = worlds.get(worldId);
-        if (world == null) return null;
         Role role = role(sky, world);
         OneBlockRun run = store == null ? null : store.find(island.id(), viewerId);
-        if (run == null) {
-            if (role == Role.OVERWORLD) return blockCache.vanillaBlockData(Material.GRASS_BLOCK);
-            if (role == Role.END || store == null || !store.rules(viewerId).tracks.open(role)) return null;
-            return blockCache.vanillaBlockData(Material.NETHERRACK);
-        }
+        if (run == null) return defaultMask(role, viewerId, store);
         OneBlockLiveProgress live = run.anchor(role);
         if (!visible(live, store)) return null;
-        StageView view = resolveCachedView(gen, epoch, island.id(), viewerId, viewer, world, x, y, z, live);
-        return live.isFurnaceLit() && view.litBlockData() != null ? view.litBlockData() : view.blockData();
+        return resolveLiveMask(island, world, x, y, z, viewerId, viewer, live, authoritative);
+    }
+
+    private @Nullable BlockData defaultMask(Role role, UUID viewerId, @Nullable OneBlockProgressStore store) {
+        if (role == Role.OVERWORLD) return blockCache.vanillaBlockData(Material.GRASS_BLOCK);
+        if (role == Role.END || store == null || !store.rules(viewerId).tracks.open(role)) return null;
+        return blockCache.vanillaBlockData(Material.NETHERRACK);
+    }
+
+    private BlockData resolveLiveMask(
+            Island island, World world, int x, int y, int z,
+            UUID viewerId, @Nullable Player viewer, OneBlockLiveProgress live, boolean authoritative
+    ) {
+        int gen = configGen.get();
+        long epoch = blockCache.currentEpoch();
+        if (authoritative) {
+            StageView view = views.resolveCachedView(gen, epoch, island.id(), viewerId, viewer, world, x, y, z, live);
+            return OneBlockViewResolver.selectVisual(live, view);
+        }
+        var resolved = views.resolveNettyMask(gen, epoch, island.id(), viewerId, world, x, y, z, live);
+        if (resolved.needsWarmup()) scheduleWarmup(viewer, island, live);
+        return resolved.mask();
+    }
+
+    private void scheduleWarmup(@Nullable Player viewer, Island island, OneBlockLiveProgress live) {
+        if (viewer == null || !live.tryScheduleMaskWarmup()) return;
+        actions.scheduleOnEntity(viewer, () -> {
+            live.clearMaskWarmup();
+            if (viewer.isOnline()) refresh(viewer, island);
+        }, live::clearMaskWarmup);
     }
 
     private boolean visible(OneBlockLiveProgress live, OneBlockProgressStore store) {
@@ -208,9 +239,7 @@ public final class OneBlockEngine implements VirtualBlockProvider {
         OneBlockRun run = store.find(island.id(), player.getUniqueId());
         if (run == null) return null;
         OneBlockLiveProgress live = run.anchor(role(sky, world));
-        StageView view = resolveCachedView(
-                configGen.get(), blockCache.currentEpoch(), island.id(), player.getUniqueId(), player, world, x, y, z, live
-        );
+        StageView view = views.resolveCachedView(configGen.get(), blockCache.currentEpoch(), island.id(), player.getUniqueId(), player, world, x, y, z, live);
         ResolvedCustom custom = view.customBlock();
         float speed = OneBlockPipeline.speed(run.game, live.role);
         if (custom == null) {
@@ -241,9 +270,7 @@ public final class OneBlockEngine implements VirtualBlockProvider {
         int gen = configGen.get();
         long epoch = blockCache.currentEpoch();
         OneBlockLiveProgress live = run.anchor(dimension);
-        StageView before = resolveCachedView(
-                gen, epoch, island.id(), player.getUniqueId(), player, world, context.x(), context.y(), context.z(), live
-        );
+        StageView before = viewFor(context, island, live, gen, epoch);
         if (!context.brokenMask().equals(before.blockData()) && !context.brokenMask().equals(before.litBlockData())) {
             return rejected(before.blockData());
         }
@@ -265,6 +292,7 @@ public final class OneBlockEngine implements VirtualBlockProvider {
         OneBlockBreakSettler.trace(player, before);
         var drained = vault.drainOnBreak(player, ctx.world(), ctx.x(), ctx.y(), ctx.z(), live, before, store,
                 actions.conditionTester(player, island.id(), before, ctx.world(), ctx.x(), ctx.y(), ctx.z()));
+        viewFor(ctx, island, live, gen, epoch);
         actions.executeProgram(before.primaryEntry().onBreak(), player, island.id(),
                 before.phase(), before.minedCount(), before.stage(), ctx.world(), ctx.x(), ctx.y(), ctx.z());
         StageView after = advanceVisualAndNotify(ctx, island, live, before, settings, gen, epoch);
@@ -284,6 +312,7 @@ public final class OneBlockEngine implements VirtualBlockProvider {
     ) {
         live.advanceStage();
         store.markDirty(live);
+        viewFor(ctx, island, live, gen, epoch);
         var rewards = OneBlockBreakSettler.settle(ctx, island, before, blockCache, actions);
         StageView after = advanceVisualAndNotify(ctx, island, live, before, settings, gen, epoch);
         return new BreakOutcome(next(live, after), OneBlockSupplies.extra(live, rewards.drops(), actions, ctx.player()), rewards.includeVanillaDrops(),
@@ -295,9 +324,7 @@ public final class OneBlockEngine implements VirtualBlockProvider {
             StageView before, Settings settings, int gen, long epoch
     ) {
         Player player = ctx.player();
-        StageView after = resolveCachedView(
-                gen, epoch, island.id(), player.getUniqueId(), player, ctx.world(), ctx.x(), ctx.y(), ctx.z(), live
-        );
+        StageView after = viewFor(ctx, island, live, gen, epoch);
         actions.miningEffects(ctx, live.run.game, before);
         if (!live.visible()) {
             messages.send(player, "oneblock.cleared");
@@ -325,10 +352,7 @@ public final class OneBlockEngine implements VirtualBlockProvider {
         OneBlockRun run = store.find(island.id(), player.getUniqueId());
         if (run == null) return UseOutcome.CONSUMED;
         OneBlockLiveProgress live = run.anchor(role(sky, world));
-        StageView current = resolveCachedView(
-                configGen.get(), blockCache.currentEpoch(), island.id(), player.getUniqueId(),
-                player, world, context.x(), context.y(), context.z(), live
-        );
+        StageView current = views.resolveCachedView(configGen.get(), blockCache.currentEpoch(), island.id(), player.getUniqueId(), player, world, context.x(), context.y(), context.z(), live);
         return dispatchUse(context, island, player, world, current, live, store);
     }
 
@@ -388,51 +412,12 @@ public final class OneBlockEngine implements VirtualBlockProvider {
     }
 
     public void forecast(Player player, Island island, OneBlockLiveProgress live) {
-        if (!live.run.game.mineable(live.role)) {
-            messages.send(player, "oneblock.sealed");
-            return;
-        }
-        var preview = new OneBlockRun(live.run.game.copy()).anchor(live.role);
-        preview.setProgress(live.minedCount(), live.stage());
-        var area = island.area();
-        for (int index = 1; index <= live.run.game.rules.visual.preview && preview.run.game.mineable(live.role); index++) {
-            var view = computeStageView(configGen.get(), blockCache.currentEpoch(), island.id(), player.getUniqueId(),
-                    player, player.getWorld(), area.anchorX(), area.baseY(), area.anchorZ(), preview, preview.snapshot());
-            player.sendMessage(messages.render("oneblock.forecast", index, view.phase().titleComponent(),
-                    Component.translatable(view.blockData().getMaterial().translationKey())));
-            preview.advanceStage();
-        }
+        views.forecast(configGen.get(), player, island, live);
     }
 
-    private StageView resolveCachedView(
-            int gen, long epoch, UUID islandId, UUID playerId, @Nullable Player player,
-            @Nullable World world, int x, int y, int z, OneBlockLiveProgress live
-    ) {
-        long tagVer = live.run.game.tagSnapshot().version();
-        StageView cached = live.cachedView(gen, epoch, tagVer);
-        if (cached != null) return cached;
-        var snap = live.snapshot();
-        StageView next = computeStageView(gen, epoch, islandId, playerId, player, world, x, y, z, live, snap);
-        live.cacheView(snap, tagVer, next);
-        return next;
-    }
-
-    private StageView computeStageView(
-            int gen, long epoch, UUID islandId, UUID playerId, @Nullable Player player,
-            @Nullable World world, int x, int y, int z, OneBlockLiveProgress live, OneBlockLiveProgress.AnchorSnapshot snap
-    ) {
-        long minedCount = snap.minedCount();
-        int stage = snap.stage();
-        PhaseConfig phase = snap.phase();
-        int local = snap.local();
-        SpreadConfig spread = live.run.game.rules.spread;
-        Predicate<@Nullable ConditionExpr> condTest = phase.hasConditions()
-                ? actions.conditions(player, playerId, islandId, phase, minedCount, stage, world, x, y, z) : c -> true;
-        UUID sequence = snap.sequence();
-        StageEntry primary = OneBlockProgress.selectPrimaryEntry(sequence, playerId, local, phase, condTest, live);
-        StageEntry overlay = OneBlockProgress.selectOverlayEntry(sequence, playerId, local, phase, primary, condTest);
-        BlockEntry visual = OneBlockProgress.resolveVisualBlock(sequence, playerId, local, phase, primary);
-        return blockCache.view(gen, epoch, stage, minedCount, phase, primary, overlay, visual, spread);
+    private StageView viewFor(BreakContext ctx, Island island, OneBlockLiveProgress live, int gen, long epoch) {
+        Player player = ctx.player();
+        return views.resolveCachedView(gen, epoch, island.id(), player.getUniqueId(), player, ctx.world(), ctx.x(), ctx.y(), ctx.z(), live);
     }
 
 }

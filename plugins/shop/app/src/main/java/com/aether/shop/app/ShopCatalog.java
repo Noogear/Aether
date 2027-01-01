@@ -64,14 +64,21 @@ record ShopCatalog(UUID epoch, Map<String, Product> products, List<String> keys,
             if (pool.isBlank() || pool.length() > 100) throw new IllegalArgumentException("Invalid pool");
             buy = Map.copyOf(buy);
             sell = Map.copyOf(sell);
-            if (dominates(sell, buy)) throw new IllegalArgumentException("Inverted spread " + pool);
-            if (buy.keySet().equals(sell.keySet())) {
-                for (var price : sell.entrySet()) {
-                    if (price.getValue() > buy.get(price.getKey())) throw new IllegalArgumentException("Inverted spread " + pool);
-                }
-            }
+            if (spreadInverted(sell, buy)) throw new IllegalArgumentException("Inverted spread " + pool);
         }
     }
+
+    /** 统一买卖价差防倒挂判据：卖出净收益支配买入成本，或同币种集合内任一币种卖出高于买入。 */
+    static <K> boolean spreadInverted(Map<K, Long> sell, Map<K, Long> buy) {
+        if (dominates(sell, buy)) return true;
+        if (buy.keySet().equals(sell.keySet())) {
+            for (var entry : sell.entrySet()) {
+                if (entry.getValue() > buy.getOrDefault(entry.getKey(), 0L)) return true;
+            }
+        }
+        return false;
+    }
+
     static <K> boolean dominates(Map<K, Long> income, Map<K, Long> cost) {
         boolean higher = income.size() > cost.size();
         for (var entry : cost.entrySet()) {
@@ -209,10 +216,10 @@ record ShopCatalog(UUID epoch, Map<String, Product> products, List<String> keys,
     private static void validateContract(String key, Product product, @Nullable Source source) {
         if (product.policy() == null || product.policy().bonusBps() <= 0) return;
         if (source == null) throw new IllegalArgumentException("Contract bonus requires a direct price");
-        source.sell().forEach((code, price) -> {
-            long adjusted = MoneyMath128.multiplyBps(price, 10000 + product.policy().bonusBps(), MoneyMath128.Rounding.CEIL);
-            if (adjusted > source.buy().getOrDefault(code, 0L)) throw new IllegalArgumentException("Contract spread " + key);
-        });
+        var adjustedSell = new it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap<String>(source.sell().size());
+        source.sell().forEach((code, price) -> adjustedSell.put(code,
+                MoneyMath128.multiplyBps(price, MoneyMath128.BPS_ONE + product.policy().bonusBps(), MoneyMath128.Rounding.CEIL)));
+        if (spreadInverted(adjustedSell, source.buy())) throw new IllegalArgumentException("Contract spread " + key);
     }
 
     private static void validatePool(String key, Source previous, Source source) {

@@ -1,8 +1,6 @@
 package com.aether.shop.app;
 
-import com.aether.shop.api.ShopItems;
 import com.aether.engine.item.ItemFactory;
-import com.aether.engine.item.ItemMatcher;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.menu.MenuKind;
@@ -10,30 +8,35 @@ import com.aether.engine.ui.menu.MenuScreen;
 import com.aether.engine.ui.menu.MenuSession;
 import com.aether.gameplay.economy.LedgerRoutingPolicy;
 import com.aether.shop.api.MarketQuote.Side;
+import com.aether.shop.api.ShopItems;
 import com.aether.shop.api.ShopSounds.Cue;
 import com.aether.shop.api.ShopViewItems;
+import com.aether.shop.api.TradeBoard;
 import com.aether.shop.api.TradeBoard.Listing;
+import com.aether.shop.app.BasketPlanner.Group;
 import com.aether.shop.app.BasketSettlement.Held;
 import com.aether.shop.app.BasketSettlement.StagedItem;
-import com.aether.shop.app.CompositePoolQuoter.Query;
 import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.TooltipDisplay;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
-/** 确认前只保存选择快照，物品始终留在背包。确认并写入凭据后一次性取走所选数量。 */
+/** 确认前只保存选择快照，物品始终留在背包。确认后按商品合并打包并容错取走，单次触发事件并支持求购比价拆分。 */
 final class SellBasketScreen {
     private final ItemStack[] selected = new ItemStack[MenuScreen.LOWER_CANVAS_SLOTS];
-    private record Slot(int index, ItemStack item, StagedItem stack, Query query) {}
     private final ShopMarket market;
     private final ShopSettlement shop;
     private final Player viewer;
@@ -55,12 +58,11 @@ final class SellBasketScreen {
         reply = market.plugin.scheduler().replyTo(player);
     }
 
-    boolean open() {
+    boolean open(boolean autoSelect) {
         var screen = MenuScreen.create(MenuKind.CHEST_6, market.messages.render("basket-title"))
                 .scheduler(market.plugin.scheduler()).clickThrottleMillis(150).onPlayerInventoryClick(this::select);
         var border = ItemFactory.of(Material.GRAY_STAINED_GLASS_PANE)
-                .set(DataComponentTypes.TOOLTIP_DISPLAY, io.papermc.paper.datacomponent.item.TooltipDisplay.tooltipDisplay()
-                        .hideTooltip(true).build()).build();
+                .set(DataComponentTypes.TOOLTIP_DISPLAY, TooltipDisplay.tooltipDisplay().hideTooltip(true).build()).build();
         for (int i = selected.length; i < screen.size(); i++) screen.slot(i, border, null);
         screen.slot(40, button(Material.BOOK, "basket-help", "basket-guide"), null);
         action(screen, 46, button(Material.COMPASS, "hub-back", "basket-back"), session -> market.open(viewer));
@@ -68,9 +70,11 @@ final class SellBasketScreen {
         action(screen, 49, summary(), this::submit);
         action(screen, 51, button(Material.BRUSH, "basket-clear", "basket-clear-hint"), this::clear);
         action(screen, 52, button(Material.BARRIER, "basket-close", "basket-back"), MenuSession::close);
-        boolean shown = screen.open(viewer) != null;
-        if (shown) market.display.play(viewer, Cue.OPEN);
-        return shown;
+        var session = screen.open(viewer);
+        if (session == null) return false;
+        market.display.play(viewer, Cue.OPEN);
+        if (autoSelect) selectAll(session);
+        return true;
     }
 
     private void action(MenuScreen screen, int slot, ItemStack icon, Consumer<MenuSession> task) {
@@ -85,19 +89,18 @@ final class SellBasketScreen {
     }
 
     private ItemStack summary() {
-        int stacks = 0;
-        int count = 0;
+        boolean any = false;
         for (var item : selected) {
-            if (item == null) continue;
-            stacks++;
-            count += item.getAmount();
+            if (item != null) {
+                any = true;
+                break;
+            }
         }
-        var icon = ItemFactory.of(count == 0 ? Material.GRAY_DYE : Material.EMERALD);
-        var title = market.messages.render(count == 0 ? "basket-empty" : "basket-confirm");
+        var icon = ItemFactory.of(any ? Material.EMERALD : Material.GRAY_DYE);
+        var title = market.messages.render(any ? "basket-confirm" : "basket-empty");
         var item = icon.name(MessageBundle.localized(viewer, title))
-                .set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, count > 0).build();
-        ShopViewItems.appendLore(viewer, item, List.of(market.messages.render("basket-summary", stacks, count),
-                market.messages.render("basket-pricing"), market.messages.render("basket-return")));
+                .set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, any).build();
+        ShopViewItems.appendLore(viewer, item, BasketPlanner.summaryLore(market, shop, catalog, viewer, selected));
         return item;
     }
 
@@ -129,7 +132,7 @@ final class SellBasketScreen {
         for (int i = 0; i < selected.length; i++) {
             var item = viewer.getInventory().getItem(i);
             if (item == null || item.isEmpty()) continue;
-            var key = product(item);
+            var key = market.matchSellable(viewer, catalog, item);
             if (key == null) continue;
             int count = catalog.saleBatch(key, item.getAmount(), 0);
             if (count == 0) continue;
@@ -148,7 +151,7 @@ final class SellBasketScreen {
         var stack = viewer.getInventory().getItem(index);
         if (stack == null || stack.isEmpty()) return;
         if (click.action() != MenuClick.Action.LEFT && click.action() != MenuClick.Action.RIGHT) return;
-        var key = product(stack);
+        var key = market.matchSellable(viewer, catalog, stack);
         if (key == null) {
             reply.accept(market.messages.render("basket-unmatched"));
             return;
@@ -200,27 +203,27 @@ final class SellBasketScreen {
             reply.accept(market.messages.render("expired"));
             return;
         }
-        var slots = snapshot();
-        int total = 0;
-        for (var item : selected) if (item != null) total++;
-        if (slots.size() < total) reply.accept(market.messages.render("basket-skipped", total - slots.size()));
-        if (slots.isEmpty()) {
-            if (total == 0) reply.accept(market.messages.render("basket-guide"));
+        var plan = BasketPlanner.consolidate(market, catalog, viewer, location, selected);
+        int totalSlots = 0;
+        for (var item : selected) if (item != null) totalSlots++;
+        if (plan.skippedSlots() > 0) reply.accept(market.messages.render("basket-skipped", plan.skippedSlots()));
+        if (plan.groups().isEmpty()) {
+            if (totalSlots == 0) reply.accept(market.messages.render("basket-guide"));
             return;
         }
-        settleSelection(session, slots, total);
+        settleSelection(session, plan.groups(), totalSlots);
     }
 
-    private void settleSelection(MenuSession session, List<Slot> slots, int totalSelected) {
+    private void settleSelection(MenuSession session, List<Group> groups, int totalSelectedSlots) {
         settling = true;
-        basket.acquire(slots.stream().map(Slot::stack).toList(),
-                () -> market.inventory(viewer, () -> drain(session, slots)))
-                .thenCompose(tickets -> settle(slots, tickets))
-                .whenComplete((count, failure) -> {
+        var staged = groups.stream().map(Group::stack).toList();
+        basket.acquirePartial(staged, () -> drain(session, groups))
+                .thenCompose(tickets -> settle(groups, tickets))
+                .whenComplete((soldSlots, failure) -> {
                     if (failure != null) reply.accept(market.failure(failure));
                     else {
-                        boolean complete = count == totalSelected;
-                        reply.accept(market.inbox(complete ? "basket-result" : "basket-partial", count, totalSelected));
+                        boolean complete = soldSlots == totalSelectedSlots;
+                        reply.accept(market.inbox(complete ? "basket-result" : "basket-partial", soldSlots, totalSelectedSlots));
                         market.display.play(viewer, complete ? Cue.SUCCESS : Cue.NOTICE);
                     }
                     market.plugin.scheduler().runOnEntity(viewer, () -> {
@@ -229,126 +232,91 @@ final class SellBasketScreen {
                 });
     }
 
-    private @Nullable String product(ItemStack item) {
-        String custom = market.items.identify(item);
-        String key = catalog.sellByItem().get(custom == null ? item.getType().name() : custom);
-        if (key == null || catalog.plans().get(key).stream().noneMatch(com.aether.shop.domain.RecipeGraphEngine.Plan::safeSell)) return null;
-        var product = catalog.products().get(key);
-        if (!product.visible(System.currentTimeMillis())) return null;
-        return ItemMatcher.exact(market.build(product, viewer)).matches(item) ? key : null;
+    private CompletableFuture<BitSet> drain(MenuSession session, List<Group> groups) {
+        var task = market.plugin.scheduler().supplyOnEntity(viewer, () -> {
+            if (session.isClosed() || !valid()) return new BitSet();
+            var taken = BasketPlanner.drainGroups(viewer, groups);
+            if (!taken.isEmpty()) session.close();
+            return taken;
+        });
+        return task.exceptionallyCompose(error -> task.isCancelled()
+                ? completedFuture(new BitSet()) : CompletableFuture.failedFuture(error));
     }
 
-    private List<Slot> snapshot() {
-        var slots = new ArrayList<Slot>();
-        for (int i = 0; i < selected.length; i++) {
-            var item = selected[i];
-            if (item == null) continue;
-            String key = product(item);
-            if (key == null || !catalog.sellable(key, item.getAmount())) continue;
-            var query = market.query(viewer, key, Side.SELL, item.getAmount(), location);
-            var stack = new StagedItem(query.operation(), ShopItems.encode(item));
-            slots.add(new Slot(i, item, stack, query));
-        }
-        return slots;
-    }
-
-    private boolean drain(MenuSession session, List<Slot> slots) {
-        if (session.isClosed() || !valid()) return false;
-        var inventory = viewer.getInventory();
-        for (var slot : slots) {
-            var item = inventory.getItem(slot.index());
-            if (item == null || item.getAmount() < slot.item().getAmount() || !item.isSimilar(slot.item())) return false;
-        }
-        for (var slot : slots) {
-            var stack = java.util.Objects.requireNonNull(inventory.getItem(slot.index()));
-            int left = stack.getAmount() - slot.item().getAmount();
-            inventory.setItem(slot.index(), left == 0 ? null : stack.asQuantity(left));
-        }
-        session.close();
-        return true;
-    }
-
-    private CompletableFuture<Integer> settle(List<Slot> slots, List<Held> tickets) {
+    private CompletableFuture<Integer> settle(List<Group> groups, List<Held> tickets) {
+        var byOp = new HashMap<UUID, Group>(groups.size());
+        for (var group : groups) byOp.put(group.stack().operation(), group);
         var result = completedFuture(0);
-        for (int i = 0; i < tickets.size(); i++) {
-            var held = tickets.get(i);
-            var slot = slots.get(i);
-            result = result.thenCompose(count -> completedFuture(held).thenCompose(h -> sell(slot, h))
+        for (var held : tickets) {
+            var group = Objects.requireNonNull(byOp.get(held.stack().operation()));
+            result = result.thenCompose(count -> completedFuture(held).thenCompose(h -> sell(group, h))
                     .exceptionallyCompose(error -> {
                         reply.accept(market.failure(error));
                         return giveBack(held);
                     }).handle((sold, failure) -> {
                         if (failure != null) reply.accept(market.failure(failure));
-                        return Boolean.TRUE.equals(sold) ? count + 1 : count;
+                        return Boolean.TRUE.equals(sold) ? count + group.slots().size() : count;
                     }));
         }
         return result;
     }
 
-    private CompletableFuture<Boolean> sell(Slot slot, Held held) {
-        var request = slot.query();
+    private CompletableFuture<Boolean> sell(Group group, Held held) {
         return shop.io().supply(() -> shop.journal().pool().readSnapshot(s ->
-                CompositePoolQuoter.load(s, catalog, shop.ledger().currencies(), request)))
-                .thenCompose(pricing -> choose(held, slot.item(), pricing));
+                CompositePoolQuoter.load(s, catalog, shop.ledger().currencies(), group.query())))
+                .thenCompose(pricing -> evaluateAndRoute(held, group.sample(), pricing));
     }
 
-    private CompletableFuture<Boolean> choose(Held held, ItemStack item, CompositePoolQuoter pricing) {
-        var board = market.desk.orders();
-        if (board == null) return quote(held, item, pricing, null, null);
+    private record Match(ShopMarket.Preview preview, @Nullable Listing listing, @Nullable Group rest) {}
+
+    /** 单次实体线程询价并派发一次 PreTradeEvent；仅在单币种且存在求购盘时异步比价并复用同一倍率。 */
+    private CompletableFuture<Boolean> evaluateAndRoute(Held held, ItemStack sample, CompositePoolQuoter pricing) {
         return market.plugin.scheduler().supplyOnEntity(viewer, () -> {
             if (!valid()) throw new StaleOffer(pricing.query().key());
-            var amounts = pricing.select(ShopMarket.context(viewer::hasPermission, location)).quote().amounts();
-            if (amounts.size() != 1) return CompletableFuture.<Listing>completedFuture(null);
-            return board.book().best(pricing.query().player(), ShopItems.encode(item.asOne()), amounts.keySet().iterator().next());
-        }).thenCompose(result -> result).thenCompose(row -> quote(held, item, pricing, board, row));
+            var full = market.prepare(viewer, shop, pricing, location, sample.clone());
+            if (!market.eligible(shop, viewer, full)) throw new StaleOffer(pricing.query().key());
+            return full;
+        }).thenCompose(full -> {
+            var board = market.desk.orders();
+            var amounts = full.order().quote().amounts();
+            if (board == null || amounts.size() != 1) return official(held, full);
+            var coin = amounts.keySet().iterator().next();
+            return board.book().best(pricing.query().player(), ShopItems.encodeSample(sample), coin)
+                    .thenCompose(listing -> listing == null ? official(held, full)
+                            : market.plugin.scheduler().supplyOnEntity(viewer, () -> resolveMatch(sample, pricing, full, board, listing))
+                                    .thenCompose(match -> match.listing() == null ? official(held, match.preview())
+                                            : market.desk.submit(board, () -> matched(board, held, match))));
+        });
     }
 
-    private record Match(ShopMarket.Preview preview, @Nullable Listing listing, @Nullable Slot rest) {}
-
-    private CompletableFuture<Boolean> quote(Held held, ItemStack item, CompositePoolQuoter pricing,
-                                             @Nullable MarketOrders board, @Nullable Listing listing) {
-        return market.plugin.scheduler().supplyOnEntity(viewer, () -> prepare(item, held, pricing, board, listing))
-                .thenCompose(match -> {
-                    if (match.listing() == null) return official(held, match.preview());
-                    return market.desk.submit(java.util.Objects.requireNonNull(board), () -> matched(board, held, match));
-                });
+    private Match resolveMatch(ItemStack sample, CompositePoolQuoter pricing, ShopMarket.Preview full,
+                               MarketOrders board, Listing listing) {
+        var q = pricing.query();
+        if (!valid()) throw new StaleOffer(q.key());
+        var part = pricing.matchQuantity(ShopMarket.context(viewer::hasPermission, location), listing.position().remaining());
+        if (part == null) return new Match(full, null, null);
+        int count = part.query().count();
+        boolean whole = count == q.count();
+        var candidate = whole ? full : market.reprice(viewer, shop, part, location, sample.clone(), full.factorBps());
+        if (!market.eligible(shop, viewer, candidate)) throw new StaleOffer(q.key());
+        if (!prefer(board, listing, candidate.order())) return new Match(full, null, null);
+        if (whole) return new Match(candidate, listing, null);
+        int left = q.count() - count;
+        var query = market.query(viewer, q.key(), Side.SELL, left, location);
+        var rest = new Group(q.key(), sample, left, List.of(),
+                new StagedItem(query.operation(), ShopItems.encodeBundle(sample, left)), query);
+        return new Match(candidate, listing, rest);
     }
 
     private CompletableFuture<Boolean> matched(MarketOrders board, Held held, Match match) {
         var rest = match.rest();
         if (rest == null) return fill(board, held, match);
-        var first = new StagedItem(held.stack().operation(), match.preview().order().payload());
+        var first = new StagedItem(held.stack().operation(), match.preview().order().bundlePayload());
         return basket.split(held, first, rest.stack()).thenCompose(parts ->
                 fill(board, parts.getFirst(), match).thenCompose(ok -> ok ? sell(rest, parts.getLast())
                         : giveBack(parts.getLast())).exceptionallyCompose(error ->
                         basket.release(parts.getFirst()).thenCompose(v -> basket.release(parts.getLast()))
                                 .thenCompose(v -> CompletableFuture.failedFuture(error))));
-    }
-
-    private Match prepare(ItemStack item, Held held, CompositePoolQuoter pricing, @Nullable MarketOrders board,
-                          @Nullable Listing listing) {
-        var q = pricing.query();
-        if (!valid()) throw new StaleOffer(q.key());
-        if (listing != null && board != null) {
-            var part = pricing.matchQuantity(ShopMarket.context(viewer::hasPermission, location), listing.position().remaining());
-            if (part != null) {
-                int count = part.query().count();
-                boolean whole = count == q.count();
-                var candidate = market.prepare(viewer, shop, part, location, item.asQuantity(count),
-                        whole ? held.stack().payload() : null);
-                if (!market.eligible(shop, viewer, candidate)) throw new StaleOffer(q.key());
-                if (prefer(board, listing, candidate.order())) {
-                    if (whole) return new Match(candidate, listing, null);
-                    var remaining = item.asQuantity(q.count() - count);
-                    var query = market.query(viewer, q.key(), Side.SELL, remaining.getAmount(), location);
-                    var rest = new Slot(-1, remaining, new StagedItem(query.operation(), ShopItems.encode(remaining)), query);
-                    return new Match(candidate, listing, rest);
-                }
-                if (whole) return new Match(candidate, null, null);
-            }
-        }
-        var full = market.prepare(viewer, shop, pricing, location, item.clone(), held.stack().payload());
-        return new Match(full, null, null);
     }
 
     static boolean prefer(MarketOrders board, Listing listing, ShopIntent.Order order) {
@@ -361,14 +329,14 @@ final class SellBasketScreen {
             net = order.policy().personalIncome(new LedgerRoutingPolicy.RoutingRequest(ctx, q.player(), q.player(),
                     order.island(), coin, net));
         }
-        return board.rules() instanceof com.aether.shop.api.TradeBoard.BuyOrder buy && buy.prefer(listing, q.quantity(), net);
+        return board.rules() instanceof TradeBoard.BuyOrder buy && buy.prefer(listing, q.quantity(), net);
     }
 
     private CompletableFuture<Boolean> fill(MarketOrders board, Held held, Match match) {
         var order = match.preview().order();
         var q = order.quote();
         return market.inventory(viewer, () -> market.eligible(shop, viewer, match.preview())).thenCompose(ok ->
-                ok ? board.fill(q.operation(), java.util.Objects.requireNonNull(match.listing()), q.player(), q.quantity(), held, order)
+                ok ? board.fill(q.operation(), Objects.requireNonNull(match.listing()), q.player(), q.quantity(), held, order)
                         : giveBack(held));
     }
 

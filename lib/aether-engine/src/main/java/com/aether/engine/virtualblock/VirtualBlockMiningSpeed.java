@@ -6,6 +6,8 @@ import com.aether.engine.virtualblock.VirtualBlockSessionState.MiningSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
@@ -83,13 +85,17 @@ final class VirtualBlockMiningSpeed {
         return true;
     }
 
-    static void clearOverrideIfActive(ServerPlayer player, VirtualBlockSessionState state) {
-        if (!state.consumeBreakSpeedScaled()) return;
-        if (player.hasDisconnected()) return;
+    static @Nullable Packet<ClientGamePacketListener> buildClearOverridePacket(
+            ServerPlayer player, VirtualBlockSessionState state
+    ) {
+        if (!state.consumeBreakSpeedScaled() || player.hasDisconnected()) return null;
         AttributeInstance real = player.getAttribute(Attributes.BLOCK_BREAK_SPEED);
-        if (real != null) {
-            player.connection.send(new ClientboundUpdateAttributesPacket(player.getId(), List.of(real)));
-        }
+        return real != null ? new ClientboundUpdateAttributesPacket(player.getId(), List.of(real)) : null;
+    }
+
+    static void clearOverrideIfActive(ServerPlayer player, VirtualBlockSessionState state) {
+        Packet<ClientGamePacketListener> packet = buildClearOverridePacket(player, state);
+        if (packet != null) player.connection.send(packet);
     }
 
     static double computeScaleRatio(float visualSpeed, float targetSpeed) {

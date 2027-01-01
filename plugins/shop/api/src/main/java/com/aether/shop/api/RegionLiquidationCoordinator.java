@@ -1,5 +1,8 @@
 package com.aether.shop.api;
 
+import org.jspecify.annotations.Nullable;
+
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
@@ -10,8 +13,17 @@ public interface RegionLiquidationCoordinator {
     enum Kind { KEEP, TRANSFER, LIQUIDATE }
 
     /** 与区域持久变更共用的操作号。 */
-    record Change(UUID operation, UUID island, Kind kind, UUID owner, UUID successor, Predicate<UUID> trusted) {
-        public @org.jspecify.annotations.Nullable UUID nextOwner(UUID current) {
+    record Change(UUID operation, UUID island, Kind kind, UUID owner, @Nullable UUID successor, Predicate<UUID> trusted) {
+        public Change {
+            Objects.requireNonNull(operation, "operation");
+            Objects.requireNonNull(island, "island");
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(owner, "owner");
+            Objects.requireNonNull(trusted, "trusted");
+            if (kind == Kind.TRANSFER && successor == null) throw new IllegalArgumentException("Missing transfer successor");
+        }
+
+        public @Nullable UUID nextOwner(UUID current) {
             return switch (kind) {
                 case KEEP -> current;
                 case LIQUIDATE -> null;

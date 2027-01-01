@@ -302,6 +302,41 @@ final class ParticleFxOptimizationTest {
         }
     }
 
+    @Test
+    void particleBatchCoalescesRingLinesAndBurstsIntoSingleShardScanAndScalesUnderBudget() throws Exception {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
+            throw new AssertionError(ex);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress);
+             ParticleBudget budget = new ParticleBudget(ingress.sessions())) {
+            ParticleFx fx = new ParticleFx(new PacketTransport(loops, ingress), spatial, budget);
+            ParticleFx.ParticleSpec flame = ParticleFx.ParticleSpec.of(Particle.FLAME).prewarm();
+            UUID worldId = UUID.randomUUID();
+            UUID viewerId = UUID.randomUUID();
+            spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver()
+                    .onPlayerPose(viewerId, stubPlayer(viewerId), null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, false);
+
+            var filterCalls = new java.util.concurrent.atomic.AtomicInteger();
+            CountDownLatch batchDone = new CountDownLatch(1);
+            ParticleBatch batch = fx.batch(worldId, 8.5, 65.0, 8.5, flame, p -> {
+                filterCalls.incrementAndGet();
+                batchDone.countDown();
+                return false;
+            });
+            batch.ring(8.5, 65.0, 8.5, 0.72D, 6)
+                    .line(8.5, 65.0, 8.5, 10.5, 65.0, 8.5, 4)
+                    .burst(10.5, 65.1, 8.5, ParticleFx.BurstStyle.SINGLE)
+                    .line(8.5, 65.0, 8.5, 6.5, 65.0, 8.5, 4)
+                    .burst(6.5, 65.1, 8.5, ParticleFx.BurstStyle.SINGLE);
+            assertEquals(5, batch.opCount());
+            assertEquals(16, batch.packetCount());
+
+            batch.sendAsync();
+            assertTrue(batchDone.await(3, TimeUnit.SECONDS));
+            assertEquals(1, filterCalls.get(), "All 5 ops should share a single spatial scan");
+        }
+    }
+
     private static Player stubPlayer(UUID uid) {
         return (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class},
                 (proxy, method, args) -> switch (method.getName()) {

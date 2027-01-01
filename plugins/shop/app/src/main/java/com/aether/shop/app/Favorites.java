@@ -1,7 +1,7 @@
 package com.aether.shop.app;
 
 import com.aether.core.db.DatabasePool;
-import com.aether.core.db.SchemaMigration;
+import com.aether.core.db.SqlSession;
 
 import java.util.List;
 import java.util.UUID;
@@ -11,36 +11,15 @@ import java.util.concurrent.CompletableFuture;
 record Favorites(DatabasePool db) {
     record Pin(long id, String kind, String target) {}
 
-    static SchemaMigration schema() {
-        return new SchemaMigration(8, "Market discovery and bookmarks", List.of(
-                "ALTER TABLE shop_orders ADD COLUMN keywords TEXT NOT NULL DEFAULT ''",
-                """
+    static List<String> ddl() {
+        return List.of("""
                 CREATE TABLE shop_favorites (
                   id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, kind TEXT NOT NULL,
-                  target TEXT NOT NULL, position INTEGER NOT NULL, UNIQUE(owner,kind,target))
+                  target TEXT NOT NULL, position INTEGER NOT NULL, keywords TEXT NOT NULL DEFAULT '',
+                  UNIQUE(owner, kind, target))
                 """,
-                "CREATE INDEX shop_saved_order ON shop_favorites(owner,position)",
-                "CREATE INDEX shop_saved_kind ON shop_favorites(owner,kind,position)",
-                "CREATE INDEX shop_box_history ON shop_box_trades(box,owner,state)",
-                "CREATE TABLE shop_box_search (id TEXT PRIMARY KEY, keywords TEXT NOT NULL)",
-                """
-                CREATE TRIGGER shop_forget_box AFTER DELETE ON shop_favorites WHEN old.kind='box' BEGIN
-                    DELETE FROM shop_box_search WHERE id=old.target AND NOT EXISTS(
-                      SELECT 1 FROM shop_favorites WHERE kind='box' AND target=old.target);
-                END
-                """, "CREATE INDEX shop_saved_target ON shop_favorites(target,kind)"));
-    }
-
-    static SchemaMigration privateIndex() {
-        return new SchemaMigration(9, "Owner scoped bookmark search", List.of(
-                "ALTER TABLE shop_favorites ADD COLUMN keywords TEXT NOT NULL DEFAULT ''",
-                """
-                UPDATE shop_favorites SET keywords=COALESCE(
-                  (SELECT keywords FROM shop_box_search WHERE id=target),'') WHERE kind='box'
-                """,
-                "DROP TRIGGER shop_forget_box",
-                "DROP TABLE shop_box_search",
-                "DROP INDEX shop_saved_target"));
+                "CREATE INDEX shop_saved_order ON shop_favorites(owner, position)",
+                "CREATE INDEX shop_saved_kind ON shop_favorites(owner, kind, position)");
     }
 
     CompletableFuture<Boolean> save(UUID player, String kind, String target, String keywords) {
@@ -67,7 +46,7 @@ record Favorites(DatabasePool db) {
         var owner = player.toString();
         String from = filter(boxes, query);
         return db.writeAsync(s -> {
-            com.aether.core.db.SqlSession.ParamBinder bind = p -> {
+            SqlSession.ParamBinder bind = p -> {
                 int next = query.bind(p.setString(1, owner), 2, false);
                 p.setLong(next, id);
             };

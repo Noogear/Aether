@@ -14,6 +14,7 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.LongSupplier;
@@ -27,6 +28,14 @@ import java.util.function.LongSupplier;
 public final class HudArbitrator implements AutoCloseable {
 
     public static final int DEFAULT_MAX_VISIBLE_BOSSBARS = 3;
+
+    /** Immutable specification for one keyed ActionBar layer inside a batched publication. */
+    public record ActionBarSpec(Key sourceKey, int priority, Component message, long ttlMillis) {
+        public ActionBarSpec {
+            Objects.requireNonNull(sourceKey, "sourceKey");
+            Objects.requireNonNull(message, "message");
+        }
+    }
 
     /** Immutable specification for a keyed BossBar slot ({@code ttlMillis <= 0} means persistent). */
     public record BossBarSpec(
@@ -78,6 +87,30 @@ public final class HudArbitrator implements AutoCloseable {
     public boolean setActionBar(AetherSession session, Key sourceKey, int priority, Component message, long ttlMillis) {
         var layer = message(sourceKey, priority, message, ttlMillis);
         return publish(session, (state, now) -> state.actions.set(layer, now));
+    }
+
+    /** Atomically publishes multiple ActionBar layers on the viewer's shard in a single dispatch. */
+    public boolean setActionBars(Player viewer, List<ActionBarSpec> specs) {
+        var session = sessions.findOnline(viewer);
+        return session != null && setActionBars(session, specs);
+    }
+
+    public boolean setActionBars(AetherSession session, List<ActionBarSpec> specs) {
+        Objects.requireNonNull(specs, "specs");
+        if (specs.isEmpty()) return true;
+        if (specs.size() == 1) {
+            var s = specs.getFirst();
+            return setActionBar(session, s.sourceKey(), s.priority(), s.message(), s.ttlMillis());
+        }
+        long now = clock.getAsLong();
+        List<ActionBarLayers.Layer> layers = new ArrayList<>(specs.size());
+        for (int i = 0, n = specs.size(); i < n; i++) {
+            var s = specs.get(i);
+            layers.add(new ActionBarLayers.Layer(
+                    s.sourceKey(), s.priority(), s.message(), null, HudPlayerState.expiration(now, s.ttlMillis())
+            ));
+        }
+        return publish(session, (state, tickNow) -> state.actions.setAll(layers, tickNow));
     }
 
     private ActionBarLayers.Layer message(Key key, int priority, Component text, long ttlMillis) {

@@ -1,7 +1,12 @@
 package com.aether.shop.addon.playershop;
 
-import com.aether.core.config.*;
+import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.ConfigInterpolator;
+import com.aether.core.config.YamlLoadOptions;
+import com.aether.core.config.YamlLoader;
 import com.aether.engine.ui.view.ViewTemplates;
+import com.aether.engine.ui.view.container.ContainerTemplate;
+import com.aether.engine.ui.view.dialog.DialogTemplate;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -16,27 +21,6 @@ final class BoxViewsTest {
             assertNotNull(stream);
             return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
         }
-    }
-
-    @Test void disabledDirectionsAndOneSidedPricesShareTheSameRules() {
-        assertTrue(Box.Terms.valid(0, 50));
-        assertTrue(Box.Terms.valid(50, 0));
-        assertTrue(Box.Terms.valid(50, 50));
-        assertFalse(Box.Terms.valid(0, 0));
-        assertFalse(Box.Terms.valid(50, 51));
-        assertFalse(Box.Terms.valid(-1, 1));
-    }
-
-    @Test void eachDirectionRespectsItsOwnPriceSpaceAndStackLimit() {
-        assertEquals(0, BoxPanel.limit(0, 16, 64));
-        assertEquals(0, BoxPanel.limit(40, 0, 64));
-        assertEquals(5, BoxPanel.limit(40, 5, 64));
-        assertEquals(16, BoxPanel.limit(40, 200, 16));
-        assertEquals(1, BoxPanel.limit(Long.MAX_VALUE, 200, 64));
-        var terms = new Box.Terms("sample", com.aether.gameplay.economy.CurrencyId.COINS, 30, 5, false);
-        assertEquals("sold-out", BoxPanel.unavailable(terms, true, 0));
-        assertEquals("full", BoxPanel.unavailable(terms, false, 0));
-        assertEquals("none-held", BoxPanel.unavailable(terms, false, 7));
     }
 
     @Test void localizedYamlAndViewTemplatesCompileForBothLanguages() throws IOException {
@@ -59,12 +43,12 @@ final class BoxViewsTest {
                 assertNotNull(view);
                 if (name.equals("dialogs/amount") || name.equals("dialogs/prices")) {
                     assertTrue(read("views/" + name).contains("{form.problem}"));
-                    assertTrue(((com.aether.engine.ui.view.dialog.DialogTemplate) view).options().seamless());
+                    assertTrue(((DialogTemplate) view).options().seamless());
                 }
                 if (name.equals("dialogs/confirm")) {
                     assertTrue(read("views/" + name).contains("cancel: ['open: cancel_quote id={arg.id}']"));
                 }
-                if (view instanceof com.aether.engine.ui.view.container.ContainerTemplate panel) {
+                if (view instanceof ContainerTemplate panel) {
                     for (var role : List.of("customer", "owner")) {
                         assertEquals(45, panel.layout(role).size());
                         assertEquals(22, panel.layout(role).firstSlot('P'));

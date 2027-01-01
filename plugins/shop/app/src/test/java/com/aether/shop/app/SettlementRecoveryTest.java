@@ -25,7 +25,7 @@ final class SettlementRecoveryTest extends ShopFixture {
                 CREATE TRIGGER interrupted BEFORE INSERT ON shop_items WHEN NEW.state='READY'
                 BEGIN SELECT RAISE(ABORT,'lost commit'); END
                 """));
-        assertThrows(CompletionException.class, () -> shop.trade(order, () -> CompletableFuture.completedFuture(true)).join());
+        assertThrows(CompletionException.class, () -> shop.trade(order, null, () -> CompletableFuture.completedFuture(true)).join());
         journal.pool().writeTransactionVoid(s -> s.execute("DROP TRIGGER interrupted"));
         var escrow = new EscrowJournal(shop);
         assertFalse(escrow.reconcile(UUID.randomUUID()).join());
@@ -37,7 +37,7 @@ final class SettlementRecoveryTest extends ShopFixture {
 
     @Test void invalidatedAdmissionNeverPaysAndReleasesThePool() {
         var offer = order(Side.BUY);
-        var intent = shop.trade(offer, () -> {
+        var intent = shop.trade(offer, null, () -> {
             assertEquals(Phase.INIT, journal.load(offer.quote().operation()).phase());
             return CompletableFuture.completedFuture(false);
         }).join();
@@ -117,11 +117,11 @@ final class SettlementRecoveryTest extends ShopFixture {
         var mixed = new MarketQuote(invalid.operation(), player, "mixed", Side.BUY, 1, FundingMode.ROUTED,
                 quote.amounts(), quote.catalogEpoch(), "alternate");
         var denied = new Order(mixed, island, allocation("mixed", 1), "mixed", bank, List.of(), TxChannel.SHOP);
-        assertThrows(CompletionException.class, () -> shop.trade(denied, () -> CompletableFuture.completedFuture(true)).join());
+        assertThrows(CompletionException.class, () -> shop.trade(denied, null, () -> CompletableFuture.completedFuture(true)).join());
         assertEquals(Phase.ROLLED_BACK, journal.load(mixed.operation()).phase());
         assertEquals(500L, ledger.balanceMinor(account, coin));
         bank.routeBoth = false;
-        var paid = shop.trade(new Order(quote, island, allocation("mixed", 1), "mixed", bank, List.of(), TxChannel.SHOP), () -> CompletableFuture.completedFuture(true)).join();
+        var paid = shop.trade(new Order(quote, island, allocation("mixed", 1), "mixed", bank, List.of(), TxChannel.SHOP), null, () -> CompletableFuture.completedFuture(true)).join();
         assertEquals(390L, ledger.balanceMinor(account, coin));
         assertEquals(993L, ledger.balanceMinor(wallet, dust));
         assertEquals(110L, bank.spent);
@@ -145,7 +145,7 @@ final class SettlementRecoveryTest extends ShopFixture {
         var standby = new MarketQuote(UUID.randomUUID(), player, "mixed", Side.BUY, 1, FundingMode.ROUTED,
                 quote.amounts(), UUID.randomUUID(), "direct");
         var charged = shop.trade(new Order(standby, island, allocation("mixed", 1), "mixed", bank, List.of(),
-                TxChannel.SHOP), () -> CompletableFuture.completedFuture(true)).join();
+                TxChannel.SHOP), null, () -> CompletableFuture.completedFuture(true)).join();
         journal.startRefund(charged.op(), "admin");
         bank.ready = new CompletableFuture<>();
         var problem = new java.util.concurrent.atomic.AtomicReference<Throwable>();
@@ -153,7 +153,7 @@ final class SettlementRecoveryTest extends ShopFixture {
         assertEquals(Phase.REFUNDING, journal.load(charged.op()).phase());
         assertTrue(journal.items().readyForOwner(player).join().isEmpty());
         assertEquals(Phase.SETTLED, shop.trade(new Order(new MarketQuote(UUID.randomUUID(), player, "direct", Side.BUY, 1, FundingMode.WALLET_ONLY,
-                Map.of(coin, 10L), UUID.randomUUID(), "direct"), null, allocation("plain", 1), "plain", bank, List.of(), TxChannel.SHOP), () -> CompletableFuture.completedFuture(true)).join().phase());
+                Map.of(coin, 10L), UUID.randomUUID(), "direct"), null, allocation("plain", 1), "plain", bank, List.of(), TxChannel.SHOP), null, () -> CompletableFuture.completedFuture(true)).join().phase());
         bank.ready.complete(null);
         var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
         while (journal.load(charged.op()).phase() == Phase.REFUNDING && System.nanoTime() < deadline) {

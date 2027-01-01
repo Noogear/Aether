@@ -1,6 +1,7 @@
 package com.aether.engine.virtualblock;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import org.bukkit.World;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.BlockData;
@@ -117,9 +118,20 @@ public interface VirtualBlockProvider {
 
     /**
      * Resolves the disguised {@link BlockData} displayed to {@code viewerId} at {@code (x, y, z)},
-     * or {@code null} to expose the underlying real block. Must be lock-free and non-blocking.
+     * or {@code null} to expose the underlying real block. Called inline on Netty outbound threads;
+     * must remain lock-free, non-blocking, and free of tick-bound Bukkit/world/placeholder calls.
      */
     @Nullable BlockData resolveMask(UUID worldId, int x, int y, int z, UUID viewerId, @Nullable Player viewer);
+
+    /**
+     * Resolves the authoritative disguised {@link BlockData} on the viewer's owning tick thread.
+     * Providers with tick-bound conditions override this to evaluate safely on the tick thread and
+     * publish a lock-free mask snapshot for {@link #resolveMask}.
+     */
+    @TickThreadOnly
+    default @Nullable BlockData resolveAuthoritativeMask(World world, int x, int y, int z, Player viewer) {
+        return resolveMask(world.getUID(), x, y, z, viewer.getUniqueId(), viewer);
+    }
 
     /** Tests whether {@code player} may mine the virtual block at {@code (x, y, z)}. */
     default boolean canBreak(World world, int x, int y, int z, Player player) {

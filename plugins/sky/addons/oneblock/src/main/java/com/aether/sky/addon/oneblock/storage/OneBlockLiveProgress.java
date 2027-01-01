@@ -11,9 +11,12 @@ import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.sky.addon.oneblock.storage.OneBlockContainerVault.ContainerHandle;
 import com.aether.sky.addon.oneblock.runtime.OneBlockProgress.ProgressRecord;
 import com.aether.sky.addon.oneblock.runtime.OneBlockProgress.StageView;
+import org.bukkit.block.data.BlockData;
 import org.jspecify.annotations.Nullable;
 
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -38,6 +41,16 @@ public final class OneBlockLiveProgress {
 
     private record CachedStage(StageView view, long stateSeq, long tagVersion) {}
 
+    /** Lock-free visual disguise snapshot published on the tick thread for Netty outbound reads. */
+    public record PublishedMask(
+            BlockData blockData, @Nullable BlockData litBlockData,
+            int configGen, long blockEpoch, long stateSeq, long tagVersion
+    ) {
+        public BlockData select(boolean lit) {
+            return lit && litBlockData != null ? litBlockData : blockData;
+        }
+    }
+
     public final OneBlockWeights.Window weights = new OneBlockWeights.Window();
 
     public static final byte[] EMPTY_BLOB = new byte[0];
@@ -49,12 +62,16 @@ public final class OneBlockLiveProgress {
     private volatile int stage;
     private volatile int containerStage = -1;
     private volatile byte @Nullable [] containerBlob;
-    private volatile boolean containerBlobDirty;
+    private final AtomicBoolean containerBlobDirty = new AtomicBoolean();
+    private final AtomicLong containerEditSeq = new AtomicLong();
+    private long committedContainerSeq = -1L;
     private volatile boolean furnaceLit;
     private volatile boolean mutatedLocally;
     public final OneBlockRun run;
     public final OneBlockGame.Role role;
     private volatile @Nullable CachedStage cachedView;
+    private volatile @Nullable PublishedMask publishedMask;
+    private final AtomicBoolean maskWarmupPending = new AtomicBoolean();
     private volatile int phaseIndex;
     private volatile UUID sequence;
     private int seededRank = -1;
@@ -175,8 +192,38 @@ public final class OneBlockLiveProgress {
         return stateSeq == s1 ? view : null;
     }
 
+    public @Nullable PublishedMask exactPublishedMask(int configGen, long blockEpoch, long tagVersion) {
+        long s1 = stateSeq;
+        if ((s1 & 1L) != 0L) return null;
+        PublishedMask mask = publishedMask;
+        if (mask == null || mask.stateSeq() != s1 || mask.tagVersion() != tagVersion) return null;
+        if (mask.configGen() != configGen || mask.blockEpoch() != blockEpoch) return null;
+        return stateSeq == s1 ? mask : null;
+    }
+
+    public @Nullable PublishedMask lastPublishedMask(int configGen, long blockEpoch) {
+        PublishedMask mask = publishedMask;
+        if (mask == null || mask.configGen() != configGen || mask.blockEpoch() != blockEpoch) return null;
+        return mask;
+    }
+
+    public boolean tryScheduleMaskWarmup() {
+        return maskWarmupPending.compareAndSet(false, true);
+    }
+
+    public void clearMaskWarmup() {
+        maskWarmupPending.set(false);
+    }
+
     public void cacheView(AnchorSnapshot snap, long tagVersion, StageView view) {
-        if (!view.phase().hasConditions() && this.stateSeq == snap.stateSeq()) {
+        if (this.stateSeq != snap.stateSeq()) return;
+        if (view.blockData() != null) {
+            this.publishedMask = new PublishedMask(
+                    view.blockData(), view.litBlockData(),
+                    view.configGen(), view.blockEpoch(), snap.stateSeq(), tagVersion
+            );
+        }
+        if (!view.phase().hasConditions()) {
             this.cachedView = new CachedStage(view, snap.stateSeq(), tagVersion);
         }
     }
@@ -185,7 +232,8 @@ public final class OneBlockLiveProgress {
         if (mutatedLocally) return;
         this.containerStage = record.containerStage();
         this.containerBlob = record.containerBlob();
-        this.containerBlobDirty = false;
+        this.containerBlobDirty.set(false);
+        this.committedContainerSeq = containerEditSeq.incrementAndGet();
         this.furnaceLit = false;
         publishIndex(record.minedCount(), record.stage());
     }
@@ -207,7 +255,8 @@ public final class OneBlockLiveProgress {
         this.mutatedLocally = true;
         this.containerStage = -1;
         this.containerBlob = null;
-        this.containerBlobDirty = false;
+        this.containerBlobDirty.set(false);
+        this.committedContainerSeq = containerEditSeq.incrementAndGet();
         this.furnaceLit = false;
         publishIndex(this.minedCount + 1L, this.stage + 1);
     }
@@ -216,7 +265,8 @@ public final class OneBlockLiveProgress {
         this.mutatedLocally = true;
         this.containerStage = -1;
         this.containerBlob = null;
-        this.containerBlobDirty = false;
+        this.containerBlobDirty.set(false);
+        this.committedContainerSeq = containerEditSeq.incrementAndGet();
         this.furnaceLit = false;
         publishIndex(newMined, newStage);
         return snapshotDirect();
@@ -226,7 +276,8 @@ public final class OneBlockLiveProgress {
         this.mutatedLocally = true;
         this.containerStage = activeStage;
         this.containerBlob = blob;
-        this.containerBlobDirty = false;
+        this.containerBlobDirty.set(false);
+        this.committedContainerSeq = containerEditSeq.incrementAndGet();
     }
 
     public synchronized void markContainerInitialized(int activeStage, boolean dirty) {
@@ -235,18 +286,23 @@ public final class OneBlockLiveProgress {
         if (!dirty) {
             this.containerBlob = EMPTY_BLOB;
         }
-        this.containerBlobDirty = dirty;
+        if (dirty) {
+            containerEditSeq.incrementAndGet();
+            this.containerBlobDirty.set(true);
+        } else {
+            this.containerBlobDirty.set(false);
+            this.committedContainerSeq = containerEditSeq.incrementAndGet();
+        }
     }
 
     public void markContainerBlobDirty() {
         this.mutatedLocally = true;
-        this.containerBlobDirty = true;
+        containerEditSeq.incrementAndGet();
+        this.containerBlobDirty.set(true);
     }
 
     public boolean consumeContainerBlobDirty() {
-        if (!containerBlobDirty) return false;
-        containerBlobDirty = false;
-        return true;
+        return containerBlobDirty.getAndSet(false);
     }
 
     public void attachContainer(ContainerHandle inv) {
@@ -266,12 +322,41 @@ public final class OneBlockLiveProgress {
         if (inv != null) inv.invalidateAndFreeze();
     }
 
-    public synchronized void syncContainerBlobIfDirty() {
-        if (!consumeContainerBlobDirty()) return;
+    public void syncContainerBlobIfDirty() {
+        if (!containerBlobDirty.get()) return;
         ContainerHandle inv = activeContainer.get();
-        if (inv == null || inv.isFrozen() || containerStage != stage) return;
-        byte[] serialized = OneBlockContainerVault.isEmpty(inv) ? EMPTY_BLOB : inv.serializeAsBytes();
-        updateContainerState(stage, serialized);
+        if (inv == null || inv.isFrozen()) {
+            containerBlobDirty.compareAndSet(true, false);
+            return;
+        }
+        syncContainerBlob(inv, false);
+    }
+
+    public boolean syncContainerBlob(ContainerHandle inv, boolean force) {
+        if (!force && !containerBlobDirty.get()) return false;
+        long observedSeq = containerEditSeq.get();
+        int expectedStage = this.stage;
+        if (inv.isFrozen() || this.containerStage != expectedStage) {
+            if (!force) containerBlobDirty.compareAndSet(true, false);
+            return false;
+        }
+        return commitContainerBlob(inv, force, expectedStage, observedSeq, inv.serializeOrEmpty());
+    }
+
+    private synchronized boolean commitContainerBlob(
+            ContainerHandle inv, boolean force, int expectedStage, long observedSeq, byte[] serialized
+    ) {
+        ContainerHandle current = activeContainer.get();
+        boolean ownerMatches = current == inv || (force && current == null);
+        if (this.stage != expectedStage || this.containerStage != expectedStage
+                || !ownerMatches || observedSeq < this.committedContainerSeq) {
+            return false;
+        }
+        this.mutatedLocally = true;
+        this.containerBlob = serialized;
+        this.committedContainerSeq = observedSeq;
+        if (containerEditSeq.get() == observedSeq) containerBlobDirty.set(false);
+        return true;
     }
 
     public synchronized ProgressRecord snapshotDirect() {

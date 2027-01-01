@@ -1,12 +1,14 @@
 package com.aether.shop.app;
 
 import com.aether.core.db.DatabasePool;
-import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SqlRow;
 import com.aether.core.db.SqlSession;
 import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.economy.CurrencyRegistry;
 import com.aether.gameplay.player.ItemTransferLedger;
 import com.aether.shop.api.ShopEscrow.Account;
+import com.aether.shop.api.ShopItems;
+import com.aether.shop.api.TradeBoard;
 import com.aether.shop.api.TradeBoard.Listing;
 import com.aether.shop.api.TradeBoard.Position;
 import com.aether.shop.api.TradeBoard.Terms;
@@ -17,6 +19,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /** 活跃簿与结算意图共用数据库快照。出价、退前标和发货在一次版本切换中生效。 */
 record OrderJournal(DatabasePool pool, ItemTransferLedger items) {
@@ -33,36 +36,30 @@ record OrderJournal(DatabasePool pool, ItemTransferLedger items) {
     private static final String OWN = SELECT + " INDEXED BY shop_owner_cap" + OPEN;
     private static final String MATCH = SELECT + " INDEXED BY shop_match" + OPEN;
 
-    static SchemaMigration schema() {
-        return new SchemaMigration(3, "Player market and atomic bid replacement", List.of(
-                "ALTER TABLE shop_escrow_journal ADD COLUMN prior_bidder TEXT",
-                "ALTER TABLE shop_escrow_journal ADD COLUMN prior_bid INTEGER NOT NULL DEFAULT 0",
-                "ALTER TABLE shop_escrow_journal ADD COLUMN seller TEXT",
-                "ALTER TABLE shop_escrow_journal ADD COLUMN gross INTEGER NOT NULL DEFAULT 0",
-                "UPDATE shop_escrow_journal SET gross=ABS(delta_minor)",
-                """
+    static List<String> ddl() {
+        return List.of("""
                 CREATE TABLE shop_orders (
-                  id TEXT PRIMARY KEY,market TEXT NOT NULL,owner TEXT NOT NULL,sample TEXT NOT NULL,
-                  coin TEXT NOT NULL,price INTEGER NOT NULL,buyout INTEGER NOT NULL,quantity INTEGER NOT NULL,
-                  tax INTEGER NOT NULL,version INTEGER NOT NULL,expires INTEGER NOT NULL,remaining INTEGER NOT NULL,
-                  reserved INTEGER NOT NULL CHECK(reserved>=0),bidder TEXT,status TEXT NOT NULL,pending TEXT UNIQUE,
-                  created INTEGER NOT NULL)
+                  id TEXT PRIMARY KEY, market TEXT NOT NULL, owner TEXT NOT NULL, sample TEXT NOT NULL,
+                  coin TEXT NOT NULL, price INTEGER NOT NULL, buyout INTEGER NOT NULL, quantity INTEGER NOT NULL,
+                  tax INTEGER NOT NULL, version INTEGER NOT NULL, expires INTEGER NOT NULL, remaining INTEGER NOT NULL,
+                  reserved INTEGER NOT NULL CHECK(reserved >= 0), bidder TEXT, status TEXT NOT NULL, pending TEXT UNIQUE,
+                  created INTEGER NOT NULL, retry_ms INTEGER NOT NULL DEFAULT 0, keywords TEXT NOT NULL DEFAULT '')
                 """,
-                "CREATE TABLE shop_auto_sales(op TEXT PRIMARY KEY,quota_key TEXT NOT NULL,quantity INTEGER NOT NULL,gross INTEGER NOT NULL)",
-                "CREATE INDEX shop_order_recent ON shop_orders(market,status,created)",
-                "CREATE INDEX shop_match ON shop_orders(market,status,sample,coin,price DESC,created) WHERE pending IS NULL",
-                "CREATE INDEX shop_owner_cap ON shop_orders(market,owner,status,created)",
-                "CREATE INDEX shop_expiry ON shop_orders(market,status,expires)",
+                "CREATE TABLE shop_auto_sales(op TEXT PRIMARY KEY, quota_key TEXT NOT NULL, quantity INTEGER NOT NULL, gross INTEGER NOT NULL)",
+                "CREATE INDEX shop_order_recent ON shop_orders(market, status, created)",
+                "CREATE INDEX shop_match ON shop_orders(market, status, sample, coin, price DESC, created) WHERE pending IS NULL",
+                "CREATE INDEX shop_owner_cap ON shop_orders(market, owner, status, created)",
+                "CREATE INDEX shop_expiry ON shop_orders(market, status, max(expires, retry_ms)) WHERE pending IS NULL",
                 """
                 CREATE TABLE shop_order_steps (
-                  op TEXT PRIMARY KEY,id TEXT NOT NULL REFERENCES shop_orders(id),version INTEGER NOT NULL,
-                  expires INTEGER NOT NULL,remaining INTEGER NOT NULL,reserved INTEGER NOT NULL,bidder TEXT,
-                  receiver TEXT,supplier TEXT,payload TEXT NOT NULL,ticket TEXT UNIQUE,state TEXT NOT NULL)
-                """));
+                  op TEXT PRIMARY KEY, id TEXT NOT NULL REFERENCES shop_orders(id), version INTEGER NOT NULL,
+                  expires INTEGER NOT NULL, remaining INTEGER NOT NULL, reserved INTEGER NOT NULL, bidder TEXT,
+                  receiver TEXT, supplier TEXT, payload TEXT NOT NULL, ticket TEXT UNIQUE, state TEXT NOT NULL)
+                """,
+                "CREATE INDEX shop_step_order ON shop_order_steps(id)");
     }
 
-    static CompletableFuture<Void> validate(DatabasePool pool, com.aether.shop.api.TradeBoard rules,
-                                            com.aether.gameplay.economy.CurrencyRegistry currencies) {
+    static CompletableFuture<Void> validate(DatabasePool pool, TradeBoard rules, CurrencyRegistry currencies) {
         return pool.readAsync(s -> {
             s.forEachRow(SELECT + " WHERE market=? AND status IN ('OPEN','NEW')",
                     p -> p.setString(1, rules.account().key()), row -> {
@@ -109,14 +106,15 @@ record OrderJournal(DatabasePool pool, ItemTransferLedger items) {
     }
 
     CompletableFuture<List<Listing>> expired(Account market) {
-        return pool.readAsync(s -> s.queryList(SELECT + OPEN + " AND market=? AND max(expires,retry_ms)<=? AND pending IS NULL ORDER BY max(expires,retry_ms),rowid LIMIT 64",
+        return pool.readAsync(s -> s.queryList(
+                SELECT + OPEN + " AND market=? AND max(expires,retry_ms)<=? AND pending IS NULL ORDER BY max(expires,retry_ms),rowid LIMIT 64",
                 p -> p.setString(1, market.key()).setLong(2, System.currentTimeMillis()), OrderJournal::listing));
     }
 
-    CompletableFuture<Void> defer(Listing row) {
+    CompletableFuture<Void> defer(Listing row, int backoffMinutes) {
         return pool.writeVoidAsync(s -> s.update("""
                 UPDATE shop_orders SET retry_ms=? WHERE id=? AND version=? AND pending IS NULL AND status='OPEN'
-                """, p -> p.setLong(1, System.currentTimeMillis() + java.util.concurrent.TimeUnit.MINUTES.toMillis(15))
+                """, p -> p.setLong(1, System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(backoffMinutes))
                 .setString(2, row.id().toString()).setLong(3, row.position().version())));
     }
 
@@ -134,7 +132,9 @@ record OrderJournal(DatabasePool pool, ItemTransferLedger items) {
                 p -> p.setString(1, order.account().key()).setString(2, order.owner().toString()), r -> r.getInt(1));
         if (Objects.requireNonNull(active) >= cap) throw new StaleOffer("order limit");
         s.update("""
-                INSERT INTO shop_orders VALUES(?,?,?,?,?,?,?,?,?,0,?,?,0,NULL,'NEW',NULL,?,0,?)
+                INSERT INTO shop_orders(id,market,owner,sample,coin,price,buyout,quantity,tax,version,expires,remaining,
+                  reserved,bidder,status,pending,created,retry_ms,keywords)
+                VALUES(?,?,?,?,?,?,?,?,?,0,?,?,0,NULL,'NEW',NULL,?,0,?)
                 """, p -> p.setString(1, order.id().toString()).setString(2, order.account().key())
                 .setString(3, order.owner().toString()).setString(4, t.sample()).setString(5, t.currency().code())
                 .setLong(6, t.price()).setLong(7, t.buyout()).setInt(8, t.quantity()).setInt(9, t.taxPpm())
@@ -152,16 +152,19 @@ record OrderJournal(DatabasePool pool, ItemTransferLedger items) {
                 """, p -> p.setString(1, op).setString(2, order.id().toString())
                 .setLong(3, order.position().version()).setString(4, step.creating() ? "NEW" : "OPEN"));
         if (changed != 1) throw new StaleOffer(order.id().toString());
-        String payload = order.terms().sample();
+        String payload;
         if (step.goods() != null) {
             var held = step.goods();
             payload = held.stack().payload();
             items.consumeHeld(s, held.ticket(), Objects.requireNonNull(step.supplier()),
                     held.stack().operation().toString(), "basket", payload);
+        } else {
+            payload = ShopItems.encodeBundle(order.terms().sample(), order.terms().quantity());
         }
         String item = payload;
         s.update("""
-                INSERT INTO shop_order_steps VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'PENDING')
+                INSERT INTO shop_order_steps(op,id,version,expires,remaining,reserved,bidder,receiver,supplier,payload,ticket,state)
+                VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'PENDING')
                 """, p -> p.setString(1, op).setString(2, order.id().toString()).setLong(3, next.version())
                 .setLong(4, next.expires()).setInt(5, next.remaining()).setLong(6, next.reserved())
                 .setString(7, Objects.toString(next.bidder(), null)).setString(8, Objects.toString(step.receiver(), null))

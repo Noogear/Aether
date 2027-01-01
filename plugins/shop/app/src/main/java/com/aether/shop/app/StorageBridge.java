@@ -1,17 +1,22 @@
 package com.aether.shop.app;
 
-import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.shop.api.RegionLiquidationCoordinator;
 import com.aether.core.db.DatabasePool;
+import com.aether.core.db.SqlSession;
+import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.spatial.PackedPos;
+import com.aether.gameplay.player.ItemTransferLedger;
+import com.aether.shop.api.RegionLiquidationCoordinator;
+import com.aether.shop.api.ShopAccess;
 import com.aether.shop.api.ShopStorage;
-import org.jspecify.annotations.Nullable;
-
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+import org.bukkit.entity.Player;
+import org.jspecify.annotations.Nullable;
 
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 
 /** 数据库迁移可以先于 Sky 就绪。跨区清算不等待开放交易，避免两个恢复流程互相等待。 */
 final class StorageBridge implements ShopStorage {
@@ -27,10 +32,32 @@ final class StorageBridge implements ShopStorage {
             return rows.getOrDefault(new History(world, PackedPos.packBlock(x, y, z)), -1L) >= captured;
         }
     }
-    final CompletableFuture<DatabasePool> database = new CompletableFuture<>();
-    final CompletableFuture<Exchange> access = new CompletableFuture<>();
-    volatile @Nullable RegionLiquidationCoordinator participant;
-    volatile @Nullable Regions regions;
+
+    private final CompletableFuture<DatabasePool> database = new CompletableFuture<>();
+    private final CompletableFuture<Exchange> access = new CompletableFuture<>();
+    private volatile @Nullable RegionLiquidationCoordinator participant;
+    private volatile @Nullable Regions regions;
+    private volatile @Nullable ItemTransferLedger items;
+    private volatile BooleanSupplier adminCreative = () -> false;
+
+    void attachDatabase(DatabasePool pool, ItemTransferLedger ledger) {
+        items = ledger;
+        database.complete(pool);
+    }
+
+    void failDatabase(Throwable error) { database.completeExceptionally(error); }
+
+    void attachExchange(Exchange exchange) { access.complete(exchange); }
+
+    void failExchange(Throwable error) { access.completeExceptionally(error); }
+
+    void attachRegions(@Nullable Regions next) { regions = next; }
+
+    void attachPolicy(BooleanSupplier allowAdminCreative) { adminCreative = allowAdminCreative; }
+
+    @Nullable RegionLiquidationCoordinator coordinator() { return participant; }
+
+    @Nullable Regions regions() { return regions; }
 
     @Override public synchronized Registration bind(RegionLiquidationCoordinator coordinator) {
         if (participant != null) throw new IllegalStateException("Duplicate container market");
@@ -42,10 +69,29 @@ final class StorageBridge implements ShopStorage {
         };
     }
 
-    volatile com.aether.gameplay.player.@Nullable ItemTransferLedger items;
-    @Override public com.aether.gameplay.player.ItemTransferLedger custody() { return java.util.Objects.requireNonNull(items); }
+    @Override public ItemTransferLedger custody() { return Objects.requireNonNull(items); }
 
     @Override public CompletableFuture<Exchange> ready() { return access.copy(); }
+
+    @Override public boolean canTrade(Player player) {
+        return ShopAccess.canTrade(player, adminCreative.getAsBoolean());
+    }
+
+    @Override public CompletableFuture<DatabasePool.Page<Sale>> boxHistory(UUID box, UUID owner, int offset, int limit) {
+        return database.thenCompose(db -> db.readPage("""
+                SELECT t.buy,t.gross,t.tax,t.goods,j.created_ms FROM shop_box_trades t
+                JOIN shop_escrow_journal j ON j.op_id=t.payout
+                WHERE t.box=? AND t.owner=? AND t.state='SETTLED'
+                """, "t.rowid DESC", offset, limit, p -> {
+            p.setString(1, box.toString()).setString(2, owner.toString());
+            return 3;
+        }, row -> new Sale(row.getInt(1) == 1, row.getLong(2), row.getLong(3), row.getString(4), row.getLong(5))));
+    }
+
+    @Override public void recordLiquidationCheck(SqlSession session, UUID ticket, UUID box, UUID operation) {
+        session.update("INSERT INTO shop_box_checks(ticket,box,op) VALUES(?,?,?)",
+                p -> p.setString(1, ticket.toString()).setString(2, box.toString()).setString(3, operation.toString()));
+    }
 
     // 快照只属于当前岛屿操作。还原遍历期间不访问数据库，也不持有其他岛的历史。
     CompletableFuture<Snapshot> snapshot(UUID island, boolean offline) {

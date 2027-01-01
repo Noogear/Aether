@@ -1,7 +1,8 @@
 package com.aether.shop.addon.playershop;
 
-import com.aether.shop.api.ShopItems;
 import com.aether.core.kernel.ComponentContext;
+import com.aether.engine.item.InventoryOps;
+import com.aether.engine.item.ItemMatcher;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.view.core.ViewCatalog;
@@ -10,17 +11,27 @@ import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.dialog.DialogView;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.shop.api.ShopBookmarks;
+import com.aether.shop.api.ShopItems;
+import com.aether.shop.api.ShopStorage;
 import com.aether.shop.api.ShopViewItems;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /** 收藏页只展示已登记的店铺信息。所有现场操作都重新检查准星、版本、归属与保护权限。 */
 record BoxManager(PlayerShopPlugin plugin, BoxIndex index, MessageBundle text, BoxViews store) implements ShopBookmarks.Directory {
+    private static final DateTimeFormatter TIME_FORMAT =
+            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault());
+
     void register(ComponentContext ctx, ViewCatalog catalog) {
         var scope = ctx.scope();
         var bookmarks = plugin.get(ShopBookmarks.class);
@@ -29,7 +40,7 @@ record BoxManager(PlayerShopPlugin plugin, BoxIndex index, MessageBundle text, B
         scope.own(catalog.register("favorite", null, req -> {
             var box = plugin.target(req.viewer());
             if (box != null && BoxViews.matches(req, box) && plugin.mayTrade(req.viewer(), box)) {
-                bookmarks.remember(req.viewer(), box.id(), ShopItems.decode(box.terms().sample()));
+                bookmarks.remember(req.viewer(), box.id(), ShopItems.decodeSample(box.terms().sample()));
             } else plugin.denied(req.viewer());
             return false;
         }));
@@ -46,8 +57,16 @@ record BoxManager(PlayerShopPlugin plugin, BoxIndex index, MessageBundle text, B
 
     private boolean action(Player viewer, Box box, String action) {
         return switch (action) {
-            case "manager", "prices", "remove" -> {
-                store.dialog(viewer, box, action, "", 1);
+            case "manager" -> {
+                store.openManager(viewer, box);
+                yield true;
+            }
+            case "prices" -> {
+                store.openPrices(viewer, box);
+                yield true;
+            }
+            case "remove" -> {
+                store.openRemove(viewer, box);
                 yield true;
             }
             case "pause", "resume", "stock" -> plugin.manage(viewer, box, action, box.terms().buy(), box.terms().sell()) == 1;
@@ -61,10 +80,12 @@ record BoxManager(PlayerShopPlugin plugin, BoxIndex index, MessageBundle text, B
             return;
         }
         var terms = box.terms();
-        var item = ShopItems.decode(terms.sample());
-        var stock = BoxPanel.stock(index, box, viewer, item, false);
+        var item = ShopItems.decodeSample(terms.sample());
+        var inv = index.stock(box, viewer.getWorld());
+        int count = InventoryOps.countMatching(inv, ItemMatcher.exact(item));
+        int space = InventoryOps.availableSpace(inv, item);
         var info = item.effectiveName().appendNewline().append(plugin.prices(terms)).appendNewline()
-                .append(text.render("stock", stock.count(), stock.space()));
+                .append(text.render("stock", count, space));
         catalog.open(viewer, "manager", null, Map.of("sample", terms.sample(), "quantity", "1",
                 "shop", box.id().toString(), "version", Long.toString(box.version()), "paused", Boolean.toString(terms.paused())),
                 TextParams.ofComponents(Map.of("trade.summary", info)), null);
@@ -77,12 +98,12 @@ record BoxManager(PlayerShopPlugin plugin, BoxIndex index, MessageBundle text, B
             plugin.denied(player);
             return false;
         }
-        var db = plugin.store();
+        var storage = plugin.get(ShopStorage.class);
         dialog.source("playershop:history", ViewDataSource.async((ctx, offset, limit) -> {
             if (!plugin.online() || !plugin.owner(player, box)) {
-                return java.util.concurrent.CompletableFuture.completedFuture(ViewDataSource.PageResult.EMPTY);
+                return CompletableFuture.completedFuture(ViewDataSource.PageResult.EMPTY);
             }
-            return db.history(box, offset, limit).thenCompose(rows -> plugin.scheduler().supplyOnEntity(player, () -> {
+            return storage.boxHistory(box.id(), box.owner(), offset, limit).thenCompose(rows -> plugin.scheduler().supplyOnEntity(player, () -> {
                 if (!plugin.online() || !plugin.owner(player, box)) return ViewDataSource.PageResult.EMPTY;
                 return ShopViewItems.page(rows, row -> sale(player, box, row));
             }));
@@ -90,20 +111,20 @@ record BoxManager(PlayerShopPlugin plugin, BoxIndex index, MessageBundle text, B
         return dialog.open(player) != null;
     }
 
-    private Entry sale(Player player, Box box, BoxStore.Sale sale) {
+    private Entry sale(Player player, Box box, ShopStorage.Sale sale) {
         var coin = plugin.get(EconomyLedgerService.class).currencies().require(box.terms().coin());
-        var sample = ShopItems.decode(sale.goods());
-        var time = java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.SHORT)
-                .withZone(java.time.ZoneId.systemDefault()).withLocale(player.locale());
-        var line = text.render(sale.buying() ? "history-buy" : "history-sell", sample.getAmount(),
-                coin.format(sale.gross()), coin.id().code(), time.format(java.time.Instant.ofEpochMilli(sale.time())));
-        return Entry.ofCustom(sample, "", TextParams.ofComponents(Map.of("history.line", line)));
+        var bundle = ShopItems.decodeBundle(sale.goods());
+        long netOwner = sale.buying() ? sale.gross() - sale.tax() : sale.gross();
+        var time = TIME_FORMAT.withLocale(player.locale()).format(Instant.ofEpochMilli(sale.time()));
+        var line = text.render(sale.buying() ? "history-buy" : "history-sell", bundle.quantity(),
+                coin.format(netOwner), coin.id().code(), time);
+        return Entry.ofCustom(bundle.preview(), "", TextParams.ofComponents(Map.of("history.line", line)));
     }
 
     @Override public @Nullable ItemStack preview(Player player, UUID id) {
         var box = index.find(id);
         if (box == null || !plugin.online()) return null;
-        var icon = ShopItems.decode(box.terms().sample());
+        var icon = ShopItems.decodeSample(box.terms().sample());
         var a = box.address();
         var location = text.render("location", a.x(), a.y(), a.z());
         ShopViewItems.appendLore(player, icon, List.of(plugin.prices(box.terms()), location, text.render("visit-hint")));

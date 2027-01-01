@@ -108,19 +108,50 @@ record CompositePoolQuoter(ShopCatalog catalog, CurrencyRegistry currencies, Que
     }
 
     Offer select(ExecutionContext context) {
+        return select(context, true);
+    }
+
+    private Offer select(ExecutionContext context, boolean checkSpread) {
         var routes = catalog.plans().get(query.key());
         if (routes.size() == 1) {
             var only = routes.getFirst();
             if (!only.allows(context, query.buy(), query.count()) || !available(only, query.count())) throw new StaleOffer(query.key());
-            return price(only, MoneyMath128.BPS_ONE);
+            var offer = price(only, MoneyMath128.BPS_ONE);
+            if (checkSpread && !query.buy()) {
+                var cost = oppositeAmounts(context);
+                if (cost != null && ShopCatalog.spreadInverted(offer.quote().amounts(), cost)) throw new StaleOffer(query.key());
+            }
+            return offer;
         }
-        return selectRoutes(context, routes);
+        return selectRoutes(context, routes, checkSpread);
     }
 
-    private Offer selectRoutes(ExecutionContext context, List<Plan> routes) {
+    Offer priceChecked(ExecutionContext context, Plan plan, int factor) {
+        var offer = price(plan, factor);
+        if (factor == MoneyMath128.BPS_ONE) return offer;
+        var opposite = oppositeAmounts(context);
+        if (opposite == null) return offer;
+        var sell = query.buy() ? opposite : offer.quote().amounts();
+        var buy = query.buy() ? offer.quote().amounts() : opposite;
+        if (!ShopCatalog.spreadInverted(sell, buy)) return offer;
+        return price(plan, SpreadClamp.clamp(mid -> tryAmounts(plan, mid), opposite, query.buy(), factor));
+    }
+
+    private @Nullable Map<CurrencyId, Long> tryAmounts(Plan plan, int factor) {
+        try {
+            var amounts = new Object2LongOpenHashMap<CurrencyId>(2);
+            values(plan, amounts, null);
+            adjust(catalog.products().get(query.key()), amounts, factor, query.buy() ? snapshot.buys() : snapshot.sales(), null);
+            return amounts;
+        } catch (StaleOffer | IllegalArgumentException unavailable) {
+            return null;
+        }
+    }
+
+    private Offer selectRoutes(ExecutionContext context, List<Plan> routes, boolean checkSpread) {
         var product = catalog.products().get(query.key());
         var usage = query.buy() ? snapshot.buys() : snapshot.sales();
-        var cost = purchaseCost(context);
+        var cost = checkSpread && !query.buy() ? oppositeAmounts(context) : null;
         Plan best = null;
         CurrencyId[] keys = null;
         var next = new Object2LongOpenHashMap<CurrencyId>(2);
@@ -128,10 +159,8 @@ record CompositePoolQuoter(ShopCatalog catalog, CurrencyRegistry currencies, Que
         // 候选只计算净额，确定路线后才创建不可变报价和预留明细。
         for (int i = 0; i < routes.size(); i++) {
             var plan = routes.get(i);
-            if (!plan.allows(context, query.buy(), query.count()) || !available(plan, query.count())) continue;
             next.clear();
-            if (!candidate(plan, product, usage, next)) continue;
-            if (cost != null && ShopCatalog.dominates(next, cost)) continue;
+            if (!routeValid(context, plan, product, usage, cost, next)) continue;
             // 只有相同币种集合才能替换首个有效方案，整轮复用这组键。
             if (keys == null) keys = next.keySet().toArray(CurrencyId[]::new);
             else if (!better(keys, next, previous)) continue;
@@ -144,15 +173,21 @@ record CompositePoolQuoter(ShopCatalog catalog, CurrencyRegistry currencies, Que
         return price(best, MoneyMath128.BPS_ONE);
     }
 
-    private @Nullable Map<CurrencyId, Long> purchaseCost(ExecutionContext context) {
-        if (query.buy()) return null;
-        var purchase = new Query(query.operation(), query.player(), query.key(), Side.BUY, query.count(),
-                query.now(), query.online(), query.stage());
+    private boolean routeValid(ExecutionContext context, Plan plan, ShopCatalog.Product product, Usage usage,
+                               @Nullable Map<CurrencyId, Long> cost, Object2LongOpenHashMap<CurrencyId> next) {
+        return plan.allows(context, query.buy(), query.count())
+                && available(plan, query.count())
+                && candidate(plan, product, usage, next)
+                && (cost == null || !ShopCatalog.spreadInverted(next, cost));
+    }
+
+    private @Nullable Map<CurrencyId, Long> oppositeAmounts(ExecutionContext context) {
+        var opposite = new Query(query.operation(), query.player(), query.key(),
+                query.buy() ? Side.SELL : Side.BUY, query.count(), query.now(), query.online(), query.stage());
         var state = new Snapshot(snapshot.stocks(), snapshot.buys(), snapshot.sales(), null, snapshot.expires());
         try {
-            return new CompositePoolQuoter(catalog, currencies, purchase, state).select(context).quote().amounts();
+            return new CompositePoolQuoter(catalog, currencies, opposite, state).select(context, false).quote().amounts();
         } catch (StaleOffer unavailable) {
-            // 此时没有可购路线，单向回收仍可执行。
             return null;
         }
     }

@@ -123,6 +123,15 @@ public final class OneBlockActionHost {
         this.itemRegistry = itemRegistry;
     }
 
+    /** Schedules {@code task} onto {@code player}'s owning entity thread (or runs {@code retired} if absent). */
+    public void scheduleOnEntity(Player player, Runnable task, @Nullable Runnable retired) {
+        if (scheduler == null) {
+            if (retired != null) retired.run();
+            return;
+        }
+        scheduler.runOnEntity(player, task, retired);
+    }
+
     /** Creates an {@link ExecutionContext} for evaluating {@code when} conditions or running {@link ActionProgram}s. */
     public ExecutionContext createContext(
             @Nullable Player player, UUID playerId, UUID islandId, PhaseConfig phase,

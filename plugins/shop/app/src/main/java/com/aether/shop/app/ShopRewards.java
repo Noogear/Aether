@@ -2,7 +2,6 @@ package com.aether.shop.app;
 
 import com.aether.core.config.YamlCodec;
 import com.aether.core.db.DatabasePool;
-import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SqlSession;
 import com.aether.core.execution.ActionNode;
 import com.aether.core.execution.ActionParser;
@@ -29,13 +28,13 @@ final class ShopRewards {
 
     ShopRewards(AetherShopPlugin plugin) { this.plugin = plugin; }
 
-    static SchemaMigration schema() {
-        return new SchemaMigration(4, "Durable post-settlement rewards", List.of("""
+    static List<String> ddl() {
+        return List.of("""
                 CREATE TABLE shop_rewards (
                   id TEXT PRIMARY KEY, op_id TEXT NOT NULL REFERENCES shop_tx_intents(op_id),
                   command TEXT NOT NULL, replayable INTEGER NOT NULL, state TEXT NOT NULL, reviewer TEXT)
                 """, "CREATE INDEX reward_action ON shop_rewards(state)",
-                "CREATE INDEX reward_owner ON shop_rewards(op_id)"));
+                "CREATE INDEX reward_owner ON shop_rewards(op_id)");
     }
 
     static void stage(SqlSession s, MarketQuote quote, List<Rule> rules) {
@@ -52,7 +51,7 @@ final class ShopRewards {
             if (command.isBlank() || command.indexOf('\n') >= 0 || command.indexOf('\r') >= 0) {
                 throw new IllegalArgumentException("Invalid reward command");
             }
-            s.update("INSERT INTO shop_rewards VALUES (?,?,?,?,'WAITING',NULL)",
+            s.update("INSERT INTO shop_rewards(id,op_id,command,replayable,state,reviewer) VALUES (?,?,?,?,'WAITING',NULL)",
                     p -> p.setString(1, id).setString(2, quote.operation().toString())
                             .setString(3, command).setInt(4, rule.replayable() ? 1 : 0));
         }

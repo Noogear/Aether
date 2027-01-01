@@ -11,6 +11,7 @@ import com.aether.engine.session.SessionRegistry;
 import net.kyori.adventure.text.Component;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundLevelEventPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Block;
@@ -24,6 +25,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -83,7 +85,7 @@ public final class VirtualBlockService implements AutoCloseable {
         TickThread.ensureTickThread(nms, "Cannot refresh virtual block off entity tick thread");
         VirtualBlockProvider provider = registry.find(world.getUID(), x, y, z);
         BlockData mask = provider != null
-                ? provider.resolveMask(world.getUID(), x, y, z, viewer.getUniqueId(), viewer)
+                ? provider.resolveAuthoritativeMask(world, x, y, z, viewer)
                 : null;
         BlockState state = mask != null ? VirtualBlockHandler.toBlockState(mask) : Blocks.BEDROCK.defaultBlockState();
         nms.connection.send(new ClientboundBlockUpdatePacket(new BlockPos(x, y, z), state));
@@ -105,10 +107,13 @@ public final class VirtualBlockService implements AutoCloseable {
         BlockState nextState = nextMask != null
                 ? VirtualBlockHandler.toBlockState(nextMask)
                 : Blocks.BEDROCK.defaultBlockState();
-        nms.connection.send(new ClientboundBlockUpdatePacket(pos, nextState));
-        nms.connection.send(new ClientboundLevelEventPacket(
-                LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK, pos, Block.getId(VirtualBlockHandler.toBlockState(brokenMask)), false
-        ));
+        nms.connection.send(new ClientboundBundlePacket(List.of(
+                new ClientboundBlockUpdatePacket(pos, nextState),
+                new ClientboundLevelEventPacket(
+                        LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK, pos,
+                        Block.getId(VirtualBlockHandler.toBlockState(brokenMask)), false
+                )
+        )));
     }
 
     /** Opens a native full-cube workstation UI anchored to a virtual block on the player's tick thread. */

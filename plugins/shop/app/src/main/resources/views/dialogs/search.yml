@@ -27,7 +27,7 @@ body:
 inputs:
   product:
     type: text
-    display: { label: '${keyword}', max-length: 100, initial: '{arg.query}' }
+    display: { label: '${keyword}', max-length: 200, initial: '{arg.query}' }
 buttons:
   submit:
     display: { label: '<green>${search-go}</green>' }

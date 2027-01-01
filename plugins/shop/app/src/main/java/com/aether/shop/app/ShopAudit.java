@@ -79,6 +79,11 @@ final class ShopAudit {
                     blocked.add(Account.fromKey(row.getString(1)));
                     problems.add(new Line("audit-pending", row.getString(1)));
                 });
+        s.forEachRow("SELECT DISTINCT escrow_account FROM shop_fee_journal WHERE state='RESERVED'",
+                SqlSession.ParamBinder.NONE, row -> {
+                    blocked.add(Account.fromKey(row.getString(1)));
+                    problems.add(new Line("audit-pending", row.getString(1)));
+                });
         s.forEachRow("""
                 SELECT o.market,o.id,o.reserved,COALESCE(SUM(j.delta_minor),0) FROM shop_orders o
                 LEFT JOIN shop_escrow_journal j ON j.order_id=o.id AND j.escrow_account=o.market
@@ -107,7 +112,7 @@ final class ShopAudit {
                         r.getString(3), r.getString(2), r.getString(1)))));
         results.addAll(shop.journal().pool().read(s -> s.queryList("""
                 SELECT state,op,box,player,ticket FROM shop_box_trades
-                WHERE state NOT IN ('SETTLED','ROLLED_BACK','VOID') ORDER BY op LIMIT 10 OFFSET ?
+                WHERE state NOT IN ('SETTLED','ROLLED_BACK') ORDER BY op LIMIT 10 OFFSET ?
                 """, p -> p.setLong(1, (page - 1L) * 10), r -> new Line("audit-box",
                         r.getString(1), r.getString(2), r.getString(3), r.getString(4),
                         r.nullableString(5)))));

@@ -34,10 +34,10 @@ final class ContainerJournalTest extends ShopFixture {
     }
 
     private ContainerJournal containers() { return new ContainerJournal(journal, new EscrowJournal(shop), (_, _) -> {}); }
-    private Offer request(boolean buying) { return new Offer(UUID.randomUUID(), box, 1, player, buying, "stack", box, 0, 0, plan(buying, 2)); }
+    private Offer request(boolean buying) { return new Offer(UUID.randomUUID(), box, 1, player, buying, "stack", box, 0, 0, 27, plan(buying, 2), 0); }
 
     @Test void rejectedFundingLeavesBothInventoriesAndMailboxUntouched() {
-        var costly = new Offer(UUID.randomUUID(), box, 1, player, true, "stack", box, 0, 0, plan(true, 11));
+        var costly = new Offer(UUID.randomUUID(), box, 1, player, true, "stack", box, 0, 0, 27, plan(true, 11), 0);
         assertFalse(containers().trade(costly, () -> fail("unfunded withdrawal"), () -> fail()).join());
         assertTrue(journal.items().readyForOwner(owner).join().isEmpty());
         assertTrue(journal.items().readyForOwner(player).join().isEmpty());
@@ -45,9 +45,9 @@ final class ContainerJournalTest extends ShopFixture {
     }
 
     @Test void recordsPhysicalHalfAndLocalSlotsWithOneSuccessfulRetry() {
-        var d = new Offer(UUID.randomUUID(), box, 1, player, true, "stack", box, 48, 33,
+        var d = new Offer(UUID.randomUUID(), box, 1, player, true, "stack", box, 48, 33, 54,
                 new com.aether.engine.item.InventoryPlan(java.util.List.of(
-                        new com.aether.engine.item.InventoryPlan.Slot(28, 5, 3))));
+                        new com.aether.engine.item.InventoryPlan.Slot(28, 5, 3))), 0);
         ledger.setBalance(UUID.randomUUID(), "test", player, AccountId.player(owner), coin, 100000, "cap");
         var desk = containers();
         assertThrows(CompletionException.class, () -> desk.trade(d, () -> completedFuture(true), () -> fail()).join());
@@ -101,7 +101,7 @@ final class ContainerJournalTest extends ShopFixture {
             tickets.add(ticket);
             boolean room = tickets.size() == 1;
             attempts.add(shop.claim(buyer, ticket, payload -> {
-                assertEquals("stack", payload);
+                assertEquals("2:stack", payload);
                 return completedFuture(room);
             }));
         });
@@ -180,7 +180,7 @@ final class ContainerJournalTest extends ShopFixture {
         var bridge = new StorageBridge();
         var world = UUID.randomUUID();
         var other = UUID.randomUUID();
-        bridge.database.complete(journal.pool());
+        bridge.attachDatabase(journal.pool(), journal.items());
         journal.pool().writeTransactionVoid(s -> {
             s.execute("CREATE TABLE shop_tombstones(island TEXT,world TEXT,pos INTEGER,settled INTEGER)");
             s.update("INSERT INTO shop_tombstones VALUES (?,?,?,100)", p -> p.setString(1, other.toString())
@@ -207,5 +207,27 @@ final class ContainerJournalTest extends ShopFixture {
         assertTrue(next.strip(world, 1, 2, 4, 200));
         assertFalse(next.strip(world, 43, 7, -5, 1));
         assertFalse(history.strip(world, 1, 2, 3, 1));
+    }
+
+    @Test void containerTaxDeductsOnSettlementAndRefundsFullGrossOnRollback() {
+        var taxedBuy = new Offer(UUID.randomUUID(), box, 1, player, true, "stack", box, 0, 0, 27, plan(true, 2), 50_000);
+        assertTrue(containers().trade(taxedBuy, () -> completedFuture(true), () -> fail()).join());
+        assertEquals(800, ledger.balanceMinor(wallet, coin));
+        assertEquals(1190, ledger.balanceMinor(AccountId.player(owner), coin));
+        assertEquals(10, ledger.balanceMinor(AccountId.SYSTEM_TAX, coin));
+        var bridge = new StorageBridge();
+        bridge.attachDatabase(journal.pool(), journal.items());
+        var history = bridge.boxHistory(box, owner, 0, 10).join();
+        assertEquals(1, history.total());
+        var sale = history.rows().getFirst();
+        assertTrue(sale.buying());
+        assertEquals(200L, sale.gross());
+        assertEquals(10L, sale.tax());
+        assertEquals("2:stack", sale.goods());
+        var taxedFailedSell = new Offer(UUID.randomUUID(), box, 1, player, false, "stack", box, 0, 0, 27, plan(false, 2), 50_000);
+        assertFalse(containers().trade(taxedFailedSell, () -> completedFuture(true), () -> completedFuture(false)).join());
+        assertEquals(1190, ledger.balanceMinor(AccountId.player(owner), coin));
+        assertEquals(10, ledger.balanceMinor(AccountId.SYSTEM_TAX, coin));
+        assertTrue(ShopAudit.check(shop).issues().isEmpty());
     }
 }

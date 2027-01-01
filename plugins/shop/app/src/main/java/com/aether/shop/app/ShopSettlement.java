@@ -32,10 +32,6 @@ record ShopSettlement(ShopJournal journal, EconomyLedgerService ledger, Backgrou
                       ResourceReservationManager resources) {
     private static final String SOURCE = "AetherShop";
 
-    CompletableFuture<ShopIntent> trade(Order order, Supplier<CompletableFuture<Boolean>> admit) {
-        return trade(order, null, admit);
-    }
-
     CompletableFuture<ShopIntent> trade(Order order, @Nullable UUID ticket, Supplier<CompletableFuture<Boolean>> admit) {
         return resources.submit(order.resources().keys(), () -> io.supply(() -> journal.begin(order, ticket))
                 .thenCompose(intent -> {

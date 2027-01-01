@@ -36,10 +36,10 @@ icons:
         display: { material: RED_WOOL, name: '${step-min}', lore: ['${step-go}'] }
       - condition: '{slot.index} == 5'
         display: { material: LIME_WOOL, name: '${step-max}', lore: ['${step-go}'] }
-      - condition: '{slot.index} == 1 && {qty.delta} == 10'
-        display: { material: RED_STAINED_GLASS, amount: 10, name: '${step-less}', lore: ['${step-go}'] }
-      - condition: '{slot.index} == 4 && {qty.delta} == 10'
-        display: { material: LIME_STAINED_GLASS, amount: 10, name: '${step-more}', lore: ['${step-go}'] }
+      - condition: '{slot.index} == 1 && {qty.jump}'
+        display: { material: RED_STAINED_GLASS, name: '${step-less}', lore: ['${step-go}'] }
+      - condition: '{slot.index} == 4 && {qty.jump}'
+        display: { material: LIME_STAINED_GLASS, name: '${step-more}', lore: ['${step-go}'] }
       - condition: '{slot.index} < 3'
         display: { material: RED_STAINED_GLASS_PANE, name: '${step-less}', lore: ['${step-go}'] }
   '_':

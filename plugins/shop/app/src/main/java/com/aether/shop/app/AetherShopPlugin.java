@@ -71,6 +71,7 @@ public final class AetherShopPlugin extends AetherPlugin {
         var lane = createIoBulkhead("shop-db", 4);
         var stores = get(SharedDatabaseRegistry.class);
         var market = new ShopMarket(this, catalog, context, recipes);
+        storageBridge.attachPolicy(() -> market.display.options().trading().adminCreative());
         publishService(ShopExtensions.class, market.desk);
         publishService(com.aether.shop.api.ShopBookmarks.class, market.views.search);
         publishService(com.aether.shop.api.ShopSounds.class, market.display);
@@ -85,15 +86,15 @@ public final class AetherShopPlugin extends AetherPlugin {
             var pool = scope.own(new DatabasePool(DatabaseConfig.sqlite(getDataPath().resolve("shop.db"), "shop"), lane));
             var db = new ShopDatabase(pool);
             var journal = new ShopJournal(pool, db.migrate(), new WorthIndex());
-            storageBridge.items = journal.items();
-            storageBridge.database.complete(pool);
+            storageBridge.attachDatabase(pool, journal.items());
             scope.own(stores.publish("shop", db));
-            return new ShopSettlement(journal, ledger, lane, new ResourceReservationManager());
+            return new ShopSettlement(journal, ledger, lane,
+                    new ResourceReservationManager(() -> market.display.options().trading().lockWaitMs()));
         }).thenAccept(shop -> scheduler().runGlobalDelayed(1, () -> open(shop, stores, sky, market)))
                 .whenComplete((v, error) -> {
                     if (error != null) {
-                        storageBridge.database.completeExceptionally(error);
-                        storageBridge.access.completeExceptionally(error);
+                        storageBridge.failDatabase(error);
+                        storageBridge.failExchange(error);
                         getSLF4JLogger().error("Shop database initialization failed", error);
                     }
                 });
@@ -103,7 +104,7 @@ public final class AetherShopPlugin extends AetherPlugin {
         var work = container().workScope();
         var escrow = new EscrowJournal(shop);
         var boxes = new ContainerJournal(shop.journal(), escrow, market::deliverPurchase);
-        var regions = storageBridge.regions;
+        var regions = storageBridge.regions();
         var routing = regions != null && regions.standby() ? CompletableFuture.<Void>completedFuture(null)
                 : sky.thenCompose(v -> bankReady(shop));
         stores.initialized("shop").handle((v, error) -> {
@@ -114,12 +115,12 @@ public final class AetherShopPlugin extends AetherPlugin {
                 .thenCompose(v -> escrow.recover())
                 .thenCompose(problems -> {
                     if (!escrow.available(com.aether.shop.api.ShopEscrow.Account.CONTAINER)) {
-                        storageBridge.access.completeExceptionally(new IllegalStateException("Container escrow blocked"));
+                        storageBridge.failExchange(new IllegalStateException("Container escrow blocked"));
                         return CompletableFuture.completedFuture(problems);
                     }
                     return boxes.recover().handle((v, error) -> {
                         if (error != null) {
-                            storageBridge.access.completeExceptionally(error);
+                            storageBridge.failExchange(error);
                             getSLF4JLogger().error("Container recovery failed", error);
                         }
                         return problems;
@@ -134,11 +135,11 @@ public final class AetherShopPlugin extends AetherPlugin {
                             market.catalog, shop.ledger().currencies(), market.display::online)));
                     container().register(ContainerJournal.class, boxes);
                     active = shop;
-                    storageBridge.access.complete(boxes);
+                    storageBridge.attachExchange(boxes);
                     getSLF4JLogger().info("Shop recovery complete");
                 }).whenComplete((v, error) -> {
                     if (error != null) {
-                        storageBridge.access.completeExceptionally(error);
+                        storageBridge.failExchange(error);
                         getSLF4JLogger().error("Shop recovery failed, trading remains closed", error);
                     }
                 });
@@ -152,13 +153,13 @@ public final class AetherShopPlugin extends AetherPlugin {
     }
 
     java.util.concurrent.CompletableFuture<Void> resumeContainer(java.util.@Nullable UUID id) {
-        var service = storageBridge.participant;
+        var service = storageBridge.coordinator();
         if (service == null || id == null) return java.util.concurrent.CompletableFuture.completedFuture(null);
         return service.resume(id);
     }
 
     boolean containersAvailable() {
-        var service = storageBridge.participant;
+        var service = storageBridge.coordinator();
         return service != null && service.available();
     }
 
@@ -180,12 +181,12 @@ public final class AetherShopPlugin extends AetherPlugin {
                 var world = player.getWorld().getUID();
                 return new Location(world, found.id(), storage.progress(player.getUniqueId(), found.id(), world));
             };
-            plugin.storageBridge.regions = storage;
+            plugin.storageBridge.attachRegions(storage);
             var binding = sky.islandStorage().bind(storage);
             var handle = sky.onReady(() -> ready.complete(null));
             return () -> {
                 binding.close();
-                plugin.storageBridge.regions = null;
+                plugin.storageBridge.attachRegions(null);
                 handle.close();
                 plugin.position = AetherShopPlugin::outside;
             };

@@ -1,11 +1,9 @@
 package com.aether.shop.app;
 
-import com.aether.shop.api.ShopItems;
-import com.aether.gameplay.economy.CurrencyId;
-import org.jspecify.annotations.Nullable;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.execution.ExecutionContext;
 import com.aether.core.kernel.ComponentContext;
+import com.aether.core.math.MoneyMath128;
 import com.aether.engine.item.InventoryOps;
 import com.aether.engine.item.ItemMatcher;
 import com.aether.engine.item.ItemRegistry;
@@ -13,22 +11,29 @@ import com.aether.engine.item.Materials;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.text.MessageBundle;
-import com.aether.shop.api.ShopSounds.Cue;
+import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.economy.TxChannel;
 import com.aether.shop.api.MarketQuote.Side;
 import com.aether.shop.api.PreTradeEvent;
+import com.aether.shop.api.ShopAccess;
+import com.aether.shop.api.ShopItems;
+import com.aether.shop.api.ShopSounds.Cue;
 import com.aether.shop.app.CompositePoolQuoter.Query;
 import com.aether.shop.app.ShopIntent.Order;
 import com.aether.shop.domain.RecipeGraphEngine.Plan;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
-import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
@@ -36,9 +41,9 @@ import static java.util.concurrent.CompletableFuture.completedFuture;
 /** 会话只接受最后一次询价。读库不占用实体线程，事件只在玩家所属线程派发一次。 */
 final class ShopMarket {
     record Preview(Order order, Plan plan, AetherShopPlugin.Location location, long itemEpoch, long created,
-                   Map<CurrencyId, Long> taxes) {}
+                   Map<CurrencyId, Long> taxes, int factorBps) {}
     record Receipt(Component message, @Nullable Order purchase, boolean inbox) {}
-    static final String USE = "aethershop.use";
+
     final AetherShopPlugin plugin;
     final ConfigHandle<ShopCatalog> catalog;
     final MessageBundle messages;
@@ -84,7 +89,7 @@ final class ShopMarket {
         return custom.clone();
     }
 
-    boolean basket(Player player) {
+    boolean basket(Player player, boolean autoSelect) {
         var shop = plugin.active();
         if (shop == null || !authorized(player, shop)) {
             player.sendMessage(messages.render("unavailable"));
@@ -95,18 +100,32 @@ final class ShopMarket {
             player.sendMessage(messages.render("loading"));
             return false;
         }
-        return new SellBasketScreen(this, shop, player, location).open();
-    }
-
-    static boolean canTrade(GameMode mode) {
-        return mode == GameMode.SURVIVAL || mode == GameMode.ADVENTURE;
+        return new SellBasketScreen(this, shop, player, location).open(autoSelect);
     }
 
     boolean authorized(Player player, ShopSettlement shop) {
-        return player.isOnline() && canTrade(player.getGameMode()) && player.hasPermission(USE) && shop == plugin.active();
+        return shop == plugin.active() && ShopAccess.canTrade(player, display.options().trading().adminCreative());
     }
 
-    static ExecutionContext context(java.util.function.Predicate<String> permissions, AetherShopPlugin.Location location) {
+    int maxTradeQuantity(ItemStack item) {
+        return Math.multiplyExact(Math.max(1, item.getMaxStackSize()), display.options().trading().maxTradeStacks());
+    }
+
+    String identify(ItemStack item) {
+        String custom = items.identify(item);
+        return custom == null ? item.getType().name() : custom;
+    }
+
+    @Nullable String matchSellable(Player player, ShopCatalog snapshot, ItemStack item) {
+        if (item.isEmpty()) return null;
+        String key = snapshot.sellByItem().get(identify(item));
+        if (key == null || snapshot.plans().get(key).stream().noneMatch(Plan::safeSell)) return null;
+        var product = snapshot.products().get(key);
+        if (!product.visible(System.currentTimeMillis())) return null;
+        return ItemMatcher.exact(build(product, player)).matches(item) ? key : null;
+    }
+
+    static ExecutionContext context(Predicate<String> permissions, AetherShopPlugin.Location location) {
         var context = ExecutionContext.create().withPermissions(permissions);
         context.setVar("resolved", location.stage() != null);
         if (location.stage() != null) context.setVar("stage", location.stage());
@@ -128,24 +147,18 @@ final class ShopMarket {
 
     private boolean request(Player player, String key, Side side, int count, boolean dialog, boolean maximum, boolean picker) {
         var shop = plugin.active();
-        if (shop == null || !authorized(player, shop)) {
-            return views.decline(player, messages.render("unavailable"), dialog);
-        }
+        if (shop == null || !authorized(player, shop)) return views.decline(player, messages.render("unavailable"), dialog);
         var snapshot = catalog.get();
-        if (!snapshot.products().containsKey(key)) {
-            return views.decline(player, messages.render("unknown-item", key), dialog);
-        }
+        if (!snapshot.products().containsKey(key)) return views.decline(player, messages.render("unknown-item", key), dialog);
         var location = plugin.location(player);
-        if (location == null) {
-            return views.decline(player, messages.render("loading"), dialog);
-        }
+        if (location == null) return views.decline(player, messages.render("loading"), dialog);
         var query = query(player, key, side, count, location);
         var session = sessions.require(query.player());
         session.remove(preview);
         session.set(requesting, query.operation());
         var reply = plugin.scheduler().replyTo(player);
         var data = pricing(shop, snapshot, query);
-        java.util.function.Consumer<CompositePoolQuoter> show = quoter -> {
+        Consumer<CompositePoolQuoter> show = quoter -> {
             if (!session.remove(requesting, query.operation())) return;
             present(player, shop, location, quoter, dialog, picker, maximum);
         };
@@ -174,7 +187,7 @@ final class ShopMarket {
         if (chosen == null) return;
         var price = saleQuantity(player, location, chosen, item, maximum, dialog);
         if (price == null) return;
-        var next = prepare(player, shop, price, location, item, null);
+        var next = prepare(player, shop, price, location, item);
         if (!eligible(shop, player, next) || session.get(requesting) != null) throw new StaleOffer(key);
         session.set(preview, next);
         if (!views.checkout.describe(player, next, item.effectiveName(), shop, dialog)) {
@@ -188,11 +201,12 @@ final class ShopMarket {
                 CompositePoolQuoter.load(s, snapshot, shop.ledger().currencies(), query)));
     }
 
-    private @org.jspecify.annotations.Nullable CompositePoolQuoter saleQuantity(Player player, AetherShopPlugin.Location location,
-                                                                    CompositePoolQuoter quoter, ItemStack item, boolean maximum, boolean dialog) {
+    private @Nullable CompositePoolQuoter saleQuantity(Player player, AetherShopPlugin.Location location,
+                                                       CompositePoolQuoter quoter, ItemStack item, boolean maximum, boolean dialog) {
         var query = quoter.query();
-        if (query.count() > item.getMaxStackSize()) {
-            views.reject(player, messages.render("quantity-limit", item.getMaxStackSize()), dialog);
+        int limit = maxTradeQuantity(item);
+        if (query.count() > limit) {
+            views.reject(player, messages.render("quantity-limit", limit), dialog);
             return null;
         }
         if (query.buy()) return quoter;
@@ -201,31 +215,47 @@ final class ShopMarket {
             views.reject(player, messages.render("missing-items", item.effectiveName(), query.count()), dialog);
             return null;
         }
-        return maximum ? quoter.maximumSale(context(player::hasPermission, location),
-                Math.min(item.getMaxStackSize(), owned)) : quoter;
+        return maximum ? quoter.maximumSale(context(player::hasPermission, location), Math.min(limit, owned)) : quoter;
     }
 
+    /** 首次询价：派发一次 PreTradeEvent，并经价差保护生成不可变预览。 */
     Preview prepare(Player actor, ShopSettlement shop, CompositePoolQuoter quoter,
-                    AetherShopPlugin.Location location, ItemStack item, @org.jspecify.annotations.Nullable String staged) {
+                    AetherShopPlugin.Location location, ItemStack item) {
         var query = quoter.query();
         if (!authorized(actor, shop) || !location.equals(plugin.location(actor))
-                || quoter.catalog() != catalog.get() || query.count() > item.getMaxStackSize()) throw new StaleOffer(query.key());
-        long revision = items.epoch();
-        var policy = shop.ledger().routingPolicy();
-        var offer = quoter.select(context(actor::hasPermission, location));
-        item.setAmount(query.count());
-        var payload = staged == null ? ShopItems.encode(item) : staged;
+                || quoter.catalog() != catalog.get() || query.count() > maxTradeQuantity(item)) throw new StaleOffer(query.key());
+        var ctx = context(actor::hasPermission, location);
+        var offer = quoter.select(ctx);
+        int factor = MoneyMath128.BPS_ONE;
         if (PreTradeEvent.getHandlerList().getRegisteredListeners().length != 0) {
             var event = new PreTradeEvent(offer.quote());
             if (!event.callEvent()) throw new StaleOffer(query.key());
-            offer = quoter.price(offer.plan(), event.factorBps());
+            factor = event.factorBps();
+            offer = quoter.priceChecked(ctx, offer.plan(), factor);
         }
-        var product = quoter.catalog().products().get(query.key());
-        var order = new Order(offer.quote(), location.island(), offer.resources(), payload, policy,
+        return buildPreview(shop, quoter, location, item, offer, factor);
+    }
+
+    /** 复用已确认的外部事件倍率重算报价（用于无感并发重试或求购拆分），绝不重复触发 PreTradeEvent。 */
+    Preview reprice(Player actor, ShopSettlement shop, CompositePoolQuoter quoter,
+                    AetherShopPlugin.Location location, ItemStack item, int factorBps) {
+        var query = quoter.query();
+        if (!authorized(actor, shop) || !location.equals(plugin.location(actor))
+                || quoter.catalog() != catalog.get() || query.count() > maxTradeQuantity(item)) throw new StaleOffer(query.key());
+        var ctx = context(actor::hasPermission, location);
+        var base = quoter.select(ctx);
+        var offer = factorBps == MoneyMath128.BPS_ONE ? base : quoter.priceChecked(ctx, base.plan(), factorBps);
+        return buildPreview(shop, quoter, location, item, offer, factorBps);
+    }
+
+    private Preview buildPreview(ShopSettlement shop, CompositePoolQuoter quoter, AetherShopPlugin.Location location,
+                                 ItemStack item, CompositePoolQuoter.Offer offer, int factorBps) {
+        var product = quoter.catalog().products().get(quoter.query().key());
+        var order = new Order(offer.quote(), location.island(), offer.resources(), ShopItems.encodeSample(item),
+                shop.ledger().routingPolicy(),
                 offer.quote().side() == Side.BUY ? product.onBuy() : product.onSell(),
-                product.blackMarket() ? com.aether.gameplay.economy.TxChannel.BLACK_MARKET
-                        : com.aether.gameplay.economy.TxChannel.SHOP);
-        return new Preview(order, offer.plan(), location, revision, System.nanoTime(), offer.taxes());
+                product.blackMarket() ? TxChannel.BLACK_MARKET : TxChannel.SHOP);
+        return new Preview(order, offer.plan(), location, items.epoch(), System.nanoTime(), offer.taxes(), factorBps);
     }
 
     void cancelQuote(Player player, UUID id) {
@@ -239,16 +269,12 @@ final class ShopMarket {
         var pending = session.get(preview);
         if (pending == null || !pending.order().quote().operation().equals(id) || !session.remove(preview, pending)
                 || !eligible(shop, player, pending)) return completedFuture(new Receipt(messages.render("expired"), null, false));
-        var order = pending.order();
-        var quote = order.quote();
+        var quote = pending.order().quote();
         var success = messages.render(quote.side() == Side.BUY ? "bought" : "sold",
-                ShopItems.decode(order.payload()).effectiveName(), quote.quantity(), views.checkout.money(shop, quote.amounts()));
-        return shop.trade(order, () -> inventory(player, () -> {
-            if (!eligible(shop, player, pending)) return false;
-            if (order.quote().side() == Side.BUY) return true;
-            var stack = ShopItems.decode(order.payload());
-            return InventoryOps.removeExact(player.getInventory(), ItemMatcher.exact(stack), stack.getAmount());
-        })).thenCompose(intent -> receipt(shop, player, intent, order, success));
+                ShopItems.decodeSample(pending.order().sample()).effectiveName(), quote.quantity(),
+                views.checkout.money(shop, quote.amounts()));
+        return QuoteRetry.execute(this, shop, player, pending)
+                .thenCompose(outcome -> receipt(shop, player, outcome.intent(), outcome.order(), success));
     }
 
     private CompletableFuture<Receipt> receipt(ShopSettlement shop, Player player, ShopIntent intent, Order order, Component success) {
@@ -261,37 +287,26 @@ final class ShopMarket {
             display.play(player, settled ? Cue.SUCCESS : Cue.NOTICE);
             return completedFuture(new Receipt(message, settled ? order : null, false));
         }
-        return give(shop, player, ticket).thenApply(done -> new Receipt(
+        return ShopDeliveries.give(this, shop, player, ticket).thenApply(done -> new Receipt(
                 message.appendNewline().append(deliveryNote(player, done, settled)), settled ? order : null, !done));
     }
 
     boolean eligible(ShopSettlement shop, Player player, Preview preview) {
         var order = preview.order();
         var quote = order.quote();
+        long ttlNanos = TimeUnit.SECONDS.toNanos(display.options().trading().quoteTtlSeconds());
         return authorized(player, shop) && quote.player().equals(player.getUniqueId())
-                && System.nanoTime() - preview.created() <= TimeUnit.SECONDS.toNanos(30)
+                && System.nanoTime() - preview.created() <= ttlNanos
                 && catalog.get().epoch().equals(quote.catalogEpoch()) && items.epoch() == preview.itemEpoch()
                 && preview.location().equals(plugin.location(player)) && order.policy() == shop.ledger().routingPolicy()
                 && preview.plan().id().equals(quote.planId()) && System.currentTimeMillis() < order.resources().expires()
                 && preview.plan().allows(context(player::hasPermission, preview.location()), quote.side() == Side.BUY, quote.quantity());
     }
 
-    void deliverPurchase(UUID owner, UUID ticket) {
-        var shop = plugin.active();
-        var player = sessions.onlinePlayer(owner);
-        if (shop == null || player == null) return;
-        views.reply(player, give(shop, player, ticket).thenApply(done -> {
-            display.play(player, done ? Cue.SUCCESS : Cue.NOTICE);
-            return done ? messages.render("box-delivered") : inbox("box-mail");
-        }));
-    }
+    void deliverPurchase(UUID owner, UUID ticket) { ShopDeliveries.deliverPurchase(this, owner, ticket); }
 
     CompletableFuture<Component> claim(ShopSettlement shop, Player player, UUID ticket) {
-        return delivery(shop, player, ticket, true);
-    }
-
-    private CompletableFuture<Component> delivery(ShopSettlement shop, Player player, UUID ticket, boolean settled) {
-        return give(shop, player, ticket).thenApply(done -> deliveryNote(player, done, settled));
+        return ShopDeliveries.give(this, shop, player, ticket).thenApply(done -> deliveryNote(player, done, true));
     }
 
     private Component deliveryNote(Player player, boolean done, boolean settled) {
@@ -304,33 +319,7 @@ final class ShopMarket {
     }
 
     CompletableFuture<Component> collect(ShopSettlement shop, Player player) {
-        var owner = player.getUniqueId();
-        var session = sessions.require(owner);
-        if (session.getAndSet(collecting, true) != null) return completedFuture(messages.render("collecting"));
-        return shop.journal().items().readyForOwner(owner).thenCompose(rows -> {
-            if (rows.isEmpty()) return completedFuture(messages.render("none"));
-            var count = completedFuture(0);
-            for (var row : rows) {
-                count = count.thenCompose(n -> give(shop, player, row.id()).thenApply(done -> done ? n + 1 : n));
-            }
-            return count.thenApply(n -> {
-                boolean complete = n == rows.size();
-                display.play(player, complete ? Cue.SUCCESS : Cue.NOTICE);
-                return inbox(complete ? "collected" : "collect-partial", n, rows.size());
-            });
-        }).whenComplete((v, error) -> session.remove(collecting));
-    }
-
-    private CompletableFuture<Boolean> give(ShopSettlement shop, Player player, UUID ticket) {
-        return shop.claim(player.getUniqueId(), ticket, payload -> inventory(player, () -> {
-            if (!authorized(player, shop)) return false;
-            var item = ShopItems.decode(payload);
-            var inv = player.getInventory();
-            int quantity = item.getAmount();
-            if (InventoryOps.availableSpace(inv, item) < quantity) return false;
-            if (InventoryOps.insertAmount(inv, item, quantity) != 0) throw new IllegalStateException("Partial delivery " + ticket);
-            return true;
-        }));
+        return ShopDeliveries.collect(this, shop, player, collecting);
     }
 
     CompletableFuture<Boolean> inventory(Player player, Supplier<Boolean> action) {
@@ -340,7 +329,7 @@ final class ShopMarket {
     }
 
     Component failure(Throwable error) {
-        while (error instanceof java.util.concurrent.CompletionException && error.getCause() != null) error = error.getCause();
+        while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
         if (error instanceof StaleOffer) return messages.render("expired");
         plugin.getSLF4JLogger().error("Shop operation failed", error);
         return inbox("failed");

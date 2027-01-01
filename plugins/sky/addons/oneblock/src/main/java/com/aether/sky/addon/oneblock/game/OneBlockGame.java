@@ -226,6 +226,8 @@ public final class OneBlockGame {
         stats(frame.role);
     }
 
+    public NamedLongState.Snapshot playerSnapshot() { return account.state.snapshot(); }
+    public NamedLongState.Snapshot runSnapshot() { return run.snapshot(); }
     public byte[] playerBytes() { return account.state.encode(); }
     public byte[] runBytes() { return run.encode(); }
     public static void restore(Account account, byte[] data) { account.state.decode(data); }

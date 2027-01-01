@@ -1,6 +1,5 @@
 package com.aether.shop.app;
 
-import com.aether.shop.api.ShopItems;
 import com.aether.core.math.MoneyMath128;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
@@ -10,13 +9,17 @@ import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.dialog.DialogView;
+import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.CurrencySpec;
+import com.aether.shop.api.ShopItems;
 import com.aether.shop.api.ShopSounds.Cue;
 import com.aether.shop.api.ShopViewItems;
+import it.unimi.dsi.fastutil.ints.IntList;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongList;
 import org.bukkit.entity.Player;
 
+import java.util.Base64;
 import java.util.BitSet;
 import java.util.Map;
 
@@ -30,16 +33,25 @@ record ShopDialogs(ShopMarket market) {
                 .placeholders(plugin.get(PlaceholderService.class)).navHub(plugin.get(ViewNavHub.class)).scheduler(plugin.scheduler());
         String id = request.shortId();
         var args = request.args();
-        if (args.containsKey("sample")) ShopViewItems.preview(view, ShopItems.decode(args.get("sample")));
+        if (args.containsKey("sample")) {
+            var sample = ShopItems.decodeSample(args.get("sample"));
+            int qty = args.containsKey("quantity") ? Math.max(1, Integer.parseInt(args.get("quantity"))) : 1;
+            ShopViewItems.preview(view, new ShopItems.Bundle(sample, qty).preview());
+        }
         var form = ShopForms.FORMS.get(id);
         switch (form) {
             case BUY_AMOUNT, SELL_AMOUNT -> ShopViewItems.amounts(view,
-                    BitSet.valueOf(java.util.Base64.getDecoder().decode(args.get("amounts"))), Integer.parseInt(args.get("quantity")));
+                    BitSet.valueOf(Base64.getDecoder().decode(args.get("amounts"))), Integer.parseInt(args.get("quantity")));
             case BID_AMOUNT -> bids(view, args, shop);
             case AUCTION_CREATE, ORDER_CREATE -> {
                 if (!creation(view, player, shop, form)) return false;
             }
-            case EDIT_BUY, EDIT_SELL, SIMULATE -> {
+            case EDIT_BUY, EDIT_SELL, SIMULATE, CREATE_PRODUCT -> {
+                if (form == ShopForms.Form.SIMULATE) view.arg("product", args.getOrDefault("product", ""));
+                if (form == ShopForms.Form.CREATE_PRODUCT) {
+                    var hand = player.getInventory().getItemInMainHand();
+                    view.arg("item", hand.isEmpty() ? "" : market.identify(hand));
+                }
                 if (!currencies(view, player, shop, false)) return false;
             }
             case null -> {
@@ -61,8 +73,9 @@ record ShopDialogs(ShopMarket market) {
             player.sendMessage(market.messages.render("empty-hand"));
             return false;
         }
-        var sample = form == ShopForms.Form.AUCTION_CREATE ? hand.clone() : hand.asOne();
-        ShopViewItems.preview(view.arg("held", ShopItems.encode(sample)), sample);
+        boolean auction = form == ShopForms.Form.AUCTION_CREATE;
+        String held = auction ? ShopItems.encodeBundle(hand, hand.getAmount()) : ShopItems.encodeSample(hand);
+        ShopViewItems.preview(view.arg("held", held), auction ? hand.clone() : hand.asOne());
         return currencies(view, player, shop, true);
     }
 
@@ -89,21 +102,22 @@ record ShopDialogs(ShopMarket market) {
     }
 
     private void bids(DialogView view, Map<String, String> args, ShopSettlement shop) {
-        var coin = shop.ledger().currencies().require(com.aether.gameplay.economy.CurrencyId.of(args.get("currency")));
-        var amounts = suggestions(Long.parseLong(args.get("floor")), Long.parseLong(args.get("ceiling")));
+        var coin = shop.ledger().currencies().require(CurrencyId.of(args.get("currency")));
+        var amounts = suggestions(Long.parseLong(args.get("floor")), Long.parseLong(args.get("ceiling")),
+                market.display.options().orders().bidQuickStepsBps());
         var bids = amounts.longStream().mapToObj(value -> Entry.of(null, Map.of(
                 "bid.value", MoneyMath128.formatMinor(value, coin.scale()), "bid.display", coin.format(value)))).toList();
         view.source("shop:bids", ViewDataSource.sync(_ -> bids));
     }
 
-    // 最低出价、加一成和加五成。按最小货币单位向上取整，一口价只出现一次。
-    static LongList suggestions(long minimum, long buyout) {
+    // 最低出价及配置的加价幅度。按最小货币单位向上取整，一口价只出现一次。
+    static LongList suggestions(long minimum, long buyout, IntList stepsBps) {
         if (minimum < 1 || buyout < 0 || buyout > 0 && minimum > buyout) throw new IllegalArgumentException("Invalid bid range");
         long ceiling = buyout == 0 ? Long.MAX_VALUE : buyout;
-        var choices = new LongArrayList(3);
+        var choices = new LongArrayList(1 + stepsBps.size());
         choices.add(minimum);
-        for (int divisor : new int[]{10, 2}) {
-            long extra = Math.ceilDiv(minimum, divisor);
+        for (int i = 0; i < stepsBps.size(); i++) {
+            long extra = Math.max(1L, MoneyMath128.multiplyBps(minimum, stepsBps.getInt(i), MoneyMath128.Rounding.CEIL));
             long next = minimum + Math.min(extra, ceiling - minimum);
             if (next > choices.getLong(choices.size() - 1)) choices.add(next);
         }

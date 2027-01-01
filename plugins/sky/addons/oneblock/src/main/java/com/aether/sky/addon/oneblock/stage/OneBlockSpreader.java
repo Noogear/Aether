@@ -195,14 +195,16 @@ public final class OneBlockSpreader {
             UUID worldId = world.getUID();
             var spec = burst.resolvedSpec();
             int perBlock = burst.style().count();
-            fx.ringAsync(worldId, sx, sy, sz, 0.72D, Math.max(6, perBlock * 2), spec, null);
+            var batch = fx.batch(worldId, sx, sy, sz, spec)
+                    .ring(sx, sy, sz, 0.72D, Math.max(6, perBlock * 2));
             for (int i = 0; i < count; i++) {
                 double tx = outX[i] + 0.5D;
                 double ty = outY[i] + 1.06D;
                 double tz = outZ[i] + 0.5D;
-                fx.lineAsync(worldId, sx, sy, sz, tx, ty, tz, perBlock, spec, null);
-                fx.burstAsync(worldId, tx, ty + 0.06D, tz, spec, burst.style(), null);
+                batch.line(sx, sy, sz, tx, ty, tz, perBlock)
+                        .burst(tx, ty + 0.06D, tz, burst.style());
             }
+            batch.sendAsync();
         }
         SoundSpec sound = rule.sound();
         if (sound != null) {

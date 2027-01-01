@@ -207,6 +207,11 @@ final class ParticleGeometry {
         if (!Float.isFinite(value)) throw new IllegalArgumentException(name + " must be finite: " + value);
     }
 
+    static double requireFiniteDouble(double value, String name) {
+        if (!Double.isFinite(value)) throw new IllegalArgumentException(name + " must be finite: " + value);
+        return value;
+    }
+
     static double requireMinDouble(double value, double min, String name) {
         if (!Double.isFinite(value) || value < min) {
             throw new IllegalArgumentException(name + " must be finite and >= " + min + ": " + value);

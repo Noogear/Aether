@@ -1,5 +1,6 @@
 package com.aether.sky.addon.oneblock.storage;
 
+import com.aether.core.io.NamedLongState;
 import com.aether.sky.addon.oneblock.game.OneBlockDecisions;
 import com.aether.sky.addon.oneblock.game.OneBlockGame;
 import com.aether.sky.addon.oneblock.rules.OneBlockPack;
@@ -137,25 +138,40 @@ public final class OneBlockRun {
 
     public Snapshot snapshot(OneBlockGame next) {
         for (OneBlockLiveProgress live : anchors) live.syncContainerBlobIfDirty();
+        boolean reset;
+        String storage;
+        boolean wasRetired;
+        boolean inFlight;
+        ProgressRecord[] records = new ProgressRecord[anchors.length];
+        NamedLongState.Snapshot playerSnap;
+        NamedLongState.Snapshot runSnap;
         synchronized (game.account) {
-            boolean reset = next.rank() != game.rank();
-            ProgressRecord[] snapshot = new ProgressRecord[anchors.length];
-            int length = 0;
-            for (int i = 0; i < anchors.length; i++) {
-                snapshot[i] = anchors[i].snapshotDirect();
-                byte[] blob = snapshot[i].containerBlob();
-                length += 20 + (reset || blob == null ? 0 : blob.length);
-            }
-            ByteBuffer data = ByteBuffer.allocate(length);
-            for (ProgressRecord record : snapshot) {
-                byte[] blob = reset ? null : record.containerBlob();
-                data.putLong(reset ? 0 : record.minedCount()).putInt(reset ? 0 : record.stage());
-                data.putInt(reset ? -1 : record.containerStage()).putInt(blob == null ? -1 : blob.length);
-                if (blob != null) data.put(blob);
-            }
-            return new Snapshot(this, next.rules.storage, retired, game.player, game.island,
-                    next.playerBytes(), next.runBytes(), data.array(), next.expedition != null);
+            reset = next.rank() != game.rank();
+            storage = next.rules.storage;
+            wasRetired = retired;
+            inFlight = next.expedition != null;
+            for (int i = 0; i < anchors.length; i++) records[i] = anchors[i].snapshotDirect();
+            playerSnap = next.playerSnapshot();
+            runSnap = next.runSnapshot();
         }
+        return new Snapshot(this, storage, wasRetired, game.player, game.island,
+                playerSnap.encode(), runSnap.encode(), encodeAnchors(records, reset), inFlight);
+    }
+
+    private static byte[] encodeAnchors(ProgressRecord[] snapshot, boolean reset) {
+        int length = 0;
+        for (ProgressRecord record : snapshot) {
+            byte[] blob = record.containerBlob();
+            length += 20 + (reset || blob == null ? 0 : blob.length);
+        }
+        ByteBuffer data = ByteBuffer.allocate(length);
+        for (ProgressRecord record : snapshot) {
+            byte[] blob = reset ? null : record.containerBlob();
+            data.putLong(reset ? 0 : record.minedCount()).putInt(reset ? 0 : record.stage());
+            data.putInt(reset ? -1 : record.containerStage()).putInt(blob == null ? -1 : blob.length);
+            if (blob != null) data.put(blob);
+        }
+        return data.array();
     }
 
     public void load(byte[] state, byte[] bytes) {

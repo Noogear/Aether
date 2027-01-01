@@ -1,43 +1,49 @@
 package com.aether.shop.addon.playershop;
 
-import com.aether.shop.api.ShopItems;
-import java.util.function.LongFunction;
-import java.util.function.Supplier;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.item.ContainerPolicy;
+import com.aether.engine.item.InventoryOps;
 import com.aether.engine.item.InventoryProvider;
+import com.aether.engine.item.NativeContainers;
 import com.aether.engine.scene.SceneBudgetPolicy;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.scene.SceneOptions;
 import com.aether.engine.scene.SceneSpec;
-import com.aether.engine.item.InventoryOps;
-import com.aether.engine.item.NativeContainers;
 import com.aether.gameplay.managedblock.ContainerControl;
 import com.aether.gameplay.managedblock.ContainerInteraction;
-import com.aether.gameplay.managedblock.ManagedBlockService;
 import com.aether.gameplay.managedblock.ContainerMount;
+import com.aether.gameplay.managedblock.ManagedBlockService;
+import com.aether.shop.api.ShopItems;
 import it.unimi.dsi.fastutil.longs.Long2ObjectArrayMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
 import org.bukkit.Bukkit;
+import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.LongFunction;
+import java.util.function.Supplier;
 
 /** 箱位由受管方块服务独占，业务索引只保存逻辑店铺和控制对象的关系。 */
 final class BoxIndex {
     private static final String GROUP = "shop:containers";
-    private static final org.bukkit.NamespacedKey STAMP = new org.bukkit.NamespacedKey("aethershop", "transaction");
+    private static final NamespacedKey STAMP = new NamespacedKey("aethershop", "transaction");
     private final PlayerShopPlugin plugin;
     private final ManagedBlockService guards;
     private final SceneEngine scenes;
@@ -110,7 +116,8 @@ final class BoxIndex {
             var a = box.address();
             var terms = box.terms();
             var text = plugin.prices(terms);
-            var options = SceneOptions.DEFAULT.withBudgetGroup(GROUP).withOwner(box.owner()).withViewRadius(24);
+            var options = SceneOptions.DEFAULT.withBudgetGroup(GROUP).withOwner(box.owner())
+                    .withViewRadius(plugin.config().hologramRadius());
             label = scope.register(scenes.spawn(world, a.x() + 0.5, a.y() + 1.35, a.z() + 0.5, 0f, 0f,
                     List.of(SceneSpec.TextNode.simple(text)), options));
         }
@@ -122,7 +129,7 @@ final class BoxIndex {
             return mount.ready();
         }
 
-        @Override public boolean permits(org.bukkit.entity.Player player, Block added) {
+        @Override public boolean permits(Player player, Block added) {
             return trading() && plugin.mayExpand(player, box, added);
         }
 
@@ -155,9 +162,7 @@ final class BoxIndex {
             scope.close();
             var parts = mounts.values().toArray(ContainerMount[]::new);
             var tasks = new CompletableFuture<?>[parts.length];
-            for (int i = parts.length - 1; i >= 0; i--) {
-                tasks[i] = CompletableFuture.completedFuture(parts[i]).thenCompose(ContainerMount::release);
-            }
+            for (int i = parts.length - 1; i >= 0; i--) tasks[i] = parts[i].release();
             return CompletableFuture.allOf(tasks).whenComplete((v, error) -> controls.remove(control, this));
         }
     }
@@ -167,12 +172,22 @@ final class BoxIndex {
         lifetime = scope;
         guards = plugin.get(ManagedBlockService.class);
         scenes = plugin.get(SceneEngine.class);
-        scenes.setBudgetPolicy(GROUP, new SceneBudgetPolicy(24, false));
+        scenes.setBudgetPolicy(GROUP, new SceneBudgetPolicy(plugin.config().hologramBudget(), false));
         scope.onClose(() -> {
             bindings.values().forEach(Binding::close);
             bindings.clear();
             controls.clear();
             scenes.clearBudgetPolicy(GROUP);
+        });
+    }
+
+    void applyDisplay(int budget) {
+        scenes.setBudgetPolicy(GROUP, new SceneBudgetPolicy(budget, false));
+        plugin.scheduler().runGlobal(() -> {
+            for (var binding : bindings.values()) {
+                var world = Bukkit.getWorld(binding.box.address().world());
+                if (world != null) binding.display(world);
+            }
         });
     }
 
@@ -241,12 +256,12 @@ final class BoxIndex {
         });
     }
 
-    CompletableFuture<Boolean> create(Box box, BoxStore store) {
+    CompletableFuture<Boolean> create(Box box, BoxStore store, int playerCap, int regionCap) {
         var row = new BoxStore.Saved(box, "ACTIVE", null, null);
         var binding = register(row);
         return create(row, binding::attach, () -> {
             if (binding.mismatch || binding.scope.isClosed()) throw new IllegalStateException("Shop changed during creation");
-            return store.create(box);
+            return store.create(box, playerCap, regionCap);
         }, () -> {
             bindings.remove(box.id(), binding);
             return binding.close();
@@ -262,13 +277,13 @@ final class BoxIndex {
                 discard.get().handle((v, cleanup) -> {
                     if (cleanup == null && error.getCause() instanceof ContainerMount.Occupied) return false;
                     if (cleanup != null) error.addSuppressed(cleanup);
-                    throw new java.util.concurrent.CompletionException(error);
+                    throw new CompletionException(error);
                 }));
     }
 
     private static CompletableFuture<Void> attach(BoxStore.Saved row, LongFunction<CompletableFuture<Void>> mount) {
         return CompletableFuture.completedFuture(row).thenCompose(saved -> {
-            var tasks = new java.util.ArrayList<CompletableFuture<Void>>(2);
+            var tasks = new ArrayList<CompletableFuture<Void>>(2);
             for (long pos : saved.box().address().positions()) tasks.add(mount.apply(pos));
             if (saved.half() != null) tasks.add(mount.apply(saved.half()));
             return CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new));
@@ -281,7 +296,7 @@ final class BoxIndex {
         return binding;
     }
 
-    boolean manage(Box box, org.bukkit.entity.Player player, Block target) {
+    boolean manage(Box box, Player player, Block target) {
         var b = require(box);
         if (!box.terms().paused() || b.mismatch) throw new IllegalStateException("Pause the shop first");
         return NativeContainers.open(player, target, b.control.automation());
@@ -302,8 +317,7 @@ final class BoxIndex {
         var world = block.getWorld();
         if (!box.equals(at(block))) throw new IllegalStateException("Wrong container");
         var physical = NativeContainers.physical(block);
-        var next = new Box(box.id(), box.owner(), box.island(), Box.address(block, physical),
-                box.change(box.terms().buy(), box.terms().sell(), true).terms(), Math.incrementExact(box.version()));
+        var next = box.reconcile(Box.address(block, physical));
         if (!a.type().equals(next.address().type())) throw new IllegalStateException("Wrong container type");
         binding.control.inventory(physical);
         var token = UUID.randomUUID();
@@ -312,7 +326,7 @@ final class BoxIndex {
             binding.joining = null;
             binding.mismatch = false;
             change(box, next, true);
-            var obsolete = new java.util.ArrayList<CompletableFuture<Void>>();
+            var obsolete = new ArrayList<CompletableFuture<Void>>();
             for (long pos : binding.mounts.keySet().toLongArray()) {
                 if (pos != next.address().main() && pos != next.address().other()) obsolete.add(binding.mounts.remove(pos).release());
             }
@@ -321,7 +335,7 @@ final class BoxIndex {
     }
 
     CompletableFuture<Boolean> modify(Box box, UUID operation, Function<Inventory, Boolean> mutation) {
-        var started = new java.util.concurrent.atomic.AtomicBoolean();
+        var started = new AtomicBoolean();
         return access(box, false, (world, inventory) -> {
             started.set(true);
             if (!mutation.apply(inventory)) return false;
@@ -357,7 +371,10 @@ final class BoxIndex {
     CompletableFuture<Boolean> restore(Box box, List<Box.Slot> slots) {
         return access(box, true, (world, inventory) -> {
             if (!inventory.isEmpty()) throw new IllegalStateException("Rollback destination occupied");
-            for (var slot : slots) inventory.setItem(slot.index(), ShopItems.decode(slot.payload()));
+            for (var slot : slots) {
+                var bundle = ShopItems.decodeBundle(slot.payload());
+                inventory.setItem(slot.index(), bundle.sample().asQuantity(bundle.quantity()));
+            }
             var binding = require(box);
             if (binding.stamp != null) stamp(binding, box, world, binding.stamp);
             binding.mismatch = false;
@@ -365,7 +382,7 @@ final class BoxIndex {
         });
     }
 
-    private <T> CompletableFuture<T> access(Box box, boolean restored, java.util.function.BiFunction<World, Inventory, T> action) {
+    private <T> CompletableFuture<T> access(Box box, boolean restored, BiFunction<World, Inventory, T> action) {
         var a = box.address();
         var scheduler = plugin.scheduler();
         return scheduler.supplyGlobal(() -> Objects.requireNonNull(Bukkit.getWorld(a.world()))).thenCompose(world -> {

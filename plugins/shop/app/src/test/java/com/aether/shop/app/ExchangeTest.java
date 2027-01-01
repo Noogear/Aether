@@ -9,6 +9,7 @@ import com.aether.shop.api.TradeBoard.Position;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -22,6 +23,11 @@ final class ExchangeTest extends ShopFixture {
     private MarketOrders board(Account type) {
         TradeBoard rules = type == Account.AUCTION ? new TradeBoard.Auction() {
             @Override public void validate(Terms terms) {}
+            @Override public long minimumBid(Listing row) {
+                return row.position().reserved() == 0 ? row.terms().price() : row.position().reserved() + 1;
+            }
+            @Override public long listingFee(Terms terms) { return 0L; }
+            @Override public long antiSnipeSeconds() { return 0L; }
             @Override public Bid bid(Listing row, long value, long now) {
                 return new Bid(value, value == 400, row.position().expires());
             }
@@ -41,8 +47,9 @@ final class ExchangeTest extends ShopFixture {
     }
 
     private BasketSettlement.Held held(UUID owner, String payload) {
-        return new BasketSettlement(shop, owner).acquire(List.of(new BasketSettlement.StagedItem(UUID.randomUUID(), payload)),
-                () -> CompletableFuture.completedFuture(true)).join().getFirst();
+        return Objects.requireNonNull(new BasketSettlement(shop, owner).acquireOne(
+                new BasketSettlement.StagedItem(UUID.randomUUID(), payload),
+                () -> CompletableFuture.completedFuture(true)).join());
     }
 
     private long money(UUID customer) { return ledger.balanceMinor(AccountId.player(customer), coin); }
@@ -75,7 +82,7 @@ final class ExchangeTest extends ShopFixture {
     @Test void pendingRowsStayHiddenAndRejectedExpiryDoesNotStarveOtherOrders() {
         var board = board(Account.AUCTION);
         var lot = fresh(Account.AUCTION);
-        assertTrue(board.create(UUID.randomUUID(), lot, held(player, "stone")).join());
+        assertTrue(board.create(UUID.randomUUID(), lot, held(player, "6:stone")).join());
         assertEquals(lot.id(), board.book().page(Account.AUCTION, player, new ShopSearch.Query("ton", java.util.List.of()), 0, 10).join().rows().getFirst().id());
         assertTrue(board.book().page(Account.AUCTION, null, new ShopSearch.Query("%", java.util.List.of()), 0, 10).join().rows().isEmpty());
         assertTrue(board.book().page(Account.AUCTION, first, new ShopSearch.Query("stone", java.util.List.of()), 0, 10).join().rows().isEmpty());
@@ -83,11 +90,11 @@ final class ExchangeTest extends ShopFixture {
         assertTrue(board.book().page(Account.AUCTION, null, ShopSearch.Query.ALL, 0, 10).join().rows().isEmpty());
         journal.pool().writeTransactionVoid(s -> s.execute("UPDATE shop_orders SET pending=NULL,expires=1"));
         assertEquals(1, board.book().expired(Account.AUCTION).join().size());
-        board.book().defer(lot).join();
+        board.book().defer(lot, 15).join();
         assertTrue(board.book().expired(Account.AUCTION).join().isEmpty());
         var expired = board.book().get(Account.AUCTION, lot.id()).join();
         assertTrue(board.close(UUID.randomUUID(), expired, null, false).join());
-        assertEquals("stone", journal.items().readyForOwner(player).join().getFirst().payload());
+        assertEquals("6:stone", journal.items().readyForOwner(player).join().getFirst().payload());
         assertTrue(board.escrow().audit().issues().isEmpty());
     }
 
@@ -97,10 +104,10 @@ final class ExchangeTest extends ShopFixture {
         assertTrue(board.create(UUID.randomUUID(), order, null).join());
         var listing = board.book().best(first, "stone", coin).join();
         var basket = new BasketSettlement(shop, first);
-        var original = held(first, "seven");
+        var original = held(first, "7:stone");
         var id = original.stack().operation();
-        var parts = basket.split(original, new BasketSettlement.StagedItem(id, "six"),
-                new BasketSettlement.StagedItem(UUID.randomUUID(), "one")).join();
+        var parts = basket.split(original, new BasketSettlement.StagedItem(id, "6:stone"),
+                new BasketSettlement.StagedItem(UUID.randomUUID(), "1:stone")).join();
         assertFalse(basket.release(original).join());
         var policy = ShopCatalog.codec(ledger.currencies()).decodeOrThrow(com.aether.core.config.YamlLoader.parseString("""
                 stone:
@@ -119,7 +126,7 @@ final class ExchangeTest extends ShopFixture {
                 6, System.currentTimeMillis(), 1, null);
         var server = journal.pool().read(s -> CompositePoolQuoter.load(s, policy, ledger.currencies(), query))
                 .select(com.aether.core.execution.ExecutionContext.create());
-        var compare = new ShopIntent.Order(server.quote(), null, server.resources(), "six", null,
+        var compare = new ShopIntent.Order(server.quote(), null, server.resources(), "stone", null,
                 List.of(), com.aether.gameplay.economy.TxChannel.SHOP);
         assertTrue(board.fill(id, listing, first, 6, parts.getFirst(), compare).join());
         assertTrue(board.fill(id, listing, first, 6, parts.getFirst(), compare).join());
@@ -128,8 +135,8 @@ final class ExchangeTest extends ShopFixture {
         assertEquals(20, journal.pool().read(s -> MarketResources.read(s, "base", 20)).available());
         assertNull(board.book().best(first, "stone", coin).join());
         restart();
-        assertEquals("six", journal.items().readyForOwner(player).join().getFirst().payload());
-        assertEquals("one", journal.items().readyForOwner(first).join().getFirst().payload());
+        assertEquals("6:stone", journal.items().readyForOwner(player).join().getFirst().payload());
+        assertEquals("1:stone", journal.items().readyForOwner(first).join().getFirst().payload());
         assertEquals(1570, money(first));
     }
 
@@ -152,15 +159,15 @@ final class ExchangeTest extends ShopFixture {
         assertTrue(board.create(UUID.randomUUID(), order, null).join());
         assertThrows(CompletionException.class, () -> board.create(UUID.randomUUID(), fresh(Account.BUY_ORDER), null).join());
         var current = board.book().get(Account.BUY_ORDER, order.id()).join();
-        assertTrue(board.fill(UUID.randomUUID(), current, first, 2, held(first, "pair")).join());
+        assertTrue(board.fill(UUID.randomUUID(), current, first, 2, held(first, "2:stone"), null).join());
         var changed = board.book().best(second, "stone", coin).join();
         assertNotNull(changed);
         assertEquals(4, changed.position().remaining());
         assertThrows(CompletionException.class, () -> board.close(UUID.randomUUID(), current, player, false).join());
         var id = UUID.randomUUID();
-        var stack = held(second, "triple");
-        assertTrue(board.fill(id, changed, second, 3, stack).join());
-        assertTrue(board.fill(id, changed, second, 3, stack).join());
+        var stack = held(second, "3:stone");
+        assertTrue(board.fill(id, changed, second, 3, stack, null).join());
+        assertTrue(board.fill(id, changed, second, 3, stack, null).join());
         var last = board.book().get(Account.BUY_ORDER, order.id()).join();
         assertTrue(board.close(UUID.randomUUID(), last, player, false).join());
         assertEquals(500, money(player));
@@ -173,7 +180,7 @@ final class ExchangeTest extends ShopFixture {
     @Test void atomicOutbidAndBuyoutThenRecoveryReleasesOnlyOneDelivery() {
         var board = board(Account.AUCTION);
         var lot = fresh(Account.AUCTION);
-        assertTrue(board.create(UUID.randomUUID(), lot, held(player, "stone")).join());
+        assertTrue(board.create(UUID.randomUUID(), lot, held(player, "6:stone")).join());
         assertTrue(board.bid(UUID.randomUUID(), lot, first, 150).join());
         var previous = board.book().get(Account.AUCTION, lot.id()).join();
         assertEquals(850, money(first));
@@ -224,7 +231,7 @@ final class ExchangeTest extends ShopFixture {
     @Test void failedAdminRefundLeavesListingAndFundsIntact() {
         var board = board(Account.AUCTION);
         var lot = fresh(Account.AUCTION);
-        board.create(UUID.randomUUID(), lot, held(player, "stone")).join();
+        board.create(UUID.randomUUID(), lot, held(player, "6:stone")).join();
         board.bid(UUID.randomUUID(), lot, first, 100).join();
         var row = board.book().get(Account.AUCTION, lot.id()).join();
         ledger.setBalance(UUID.randomUUID(), "test", player, AccountId.player(first), coin, 100000, "cap");
@@ -257,5 +264,50 @@ final class ExchangeTest extends ShopFixture {
             assertSame(next, slot.current());
             ready.close();
         }
+    }
+
+    @Test void auctionListingFeeChargesSystemTaxAndRejectsUnfundedListing() {
+        TradeBoard feeRules = new TradeBoard.Auction() {
+            @Override public void validate(Terms terms) {}
+            @Override public long minimumBid(Listing row) {
+                return row.position().reserved() == 0 ? row.terms().price() : row.position().reserved() + 1;
+            }
+            @Override public long listingFee(Terms terms) { return 25L; }
+            @Override public long antiSnipeSeconds() { return 0L; }
+            @Override public Bid bid(Listing row, long value, long now) {
+                return new Bid(value, value >= 400, row.position().expires());
+            }
+        };
+        var board = new MarketOrders(feeRules, new OrderJournal(journal.pool(), journal.items()),
+                new EscrowJournal(shop), shop.resources(), () -> 5);
+        var lot = fresh(Account.AUCTION);
+        assertTrue(board.create(UUID.randomUUID(), lot, held(player, "6:stone")).join());
+        assertEquals(975, money(player));
+        assertEquals(25, ledger.balanceMinor(AccountId.SYSTEM_TAX, coin));
+        var open = board.book().get(Account.AUCTION, lot.id()).join();
+        assertEquals(0, open.position().version());
+        assertTrue(board.bid(UUID.randomUUID(), open, first, 150).join());
+        var afterBid = board.book().get(Account.AUCTION, lot.id()).join();
+        assertTrue(board.bid(UUID.randomUUID(), afterBid, second, 400).join());
+        assertEquals(1, journal.items().readyForOwner(second).join().size());
+        assertTrue(board.escrow().audit().issues().isEmpty());
+        var stuck = fresh(Account.AUCTION);
+        journal.pool().writeTransactionVoid(s -> s.execute("""
+                CREATE TRIGGER lost_fee BEFORE UPDATE ON shop_fee_journal
+                BEGIN SELECT RAISE(ABORT,'lost fee'); END
+                """));
+        assertThrows(CompletionException.class, () -> board.create(UUID.randomUUID(), stuck, held(player, "6:stone")).join());
+        assertTrue(board.escrow().audit().blocked().contains(Account.AUCTION));
+        journal.pool().writeTransactionVoid(s -> s.execute("DROP TRIGGER lost_fee"));
+        restart();
+        var recovered = new EscrowJournal(shop);
+        assertTrue(recovered.recover().join().issues().isEmpty());
+        assertNotNull(new OrderJournal(journal.pool(), journal.items()).get(Account.AUCTION, stuck.id()).join());
+        ledger.setBalance(UUID.randomUUID(), "test", player, wallet, coin, 10, "too low");
+        var unfunded = fresh(Account.AUCTION);
+        var live = new MarketOrders(feeRules, new OrderJournal(journal.pool(), journal.items()),
+                recovered, shop.resources(), () -> 5);
+        assertFalse(live.create(UUID.randomUUID(), unfunded, held(player, "6:stone")).join());
+        assertEquals("6:stone", journal.items().readyForOwner(player).join().getFirst().payload());
     }
 }

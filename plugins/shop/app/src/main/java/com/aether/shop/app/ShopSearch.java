@@ -1,5 +1,7 @@
 package com.aether.shop.app;
 
+import com.aether.shop.api.ShopAccess;
+import com.aether.shop.api.ShopBookmarks;
 import com.aether.shop.api.ShopItems;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ResourceScope.Registration;
@@ -14,7 +16,6 @@ import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.dialog.DialogView;
-import com.aether.shop.api.ShopBookmarks;
 import com.aether.shop.api.ShopSounds.Cue;
 import com.aether.shop.api.ShopViewItems;
 import net.kyori.adventure.text.Component;
@@ -109,15 +110,15 @@ final class ShopSearch implements ShopBookmarks {
     }
 
     private static boolean searchable(String scope) {
-        return ShopViews.PANELS.contains(scope)
-                && ShopViews.Panel.valueOf(scope.toUpperCase(Locale.ROOT)).searchable();
+        var panel = ShopViews.panel(scope);
+        return panel != null && panel.searchable();
     }
 
     boolean submit(Player player, Map<String, String> args) {
         String scope = args.get("scope");
         if (!searchable(scope)) return false;
         String query = args.getOrDefault("product", "").strip();
-        if (query.length() > 100) return false;
+        if (query.length() > market.display.options().trading().searchMaxLength()) return false;
         return switch (args.getOrDefault("action", "preview")) {
             case "preview" -> {
                 var criteria = Map.of("scope", scope, "query", query);
@@ -174,7 +175,7 @@ final class ShopSearch implements ShopBookmarks {
         var player = req.viewer();
         String scope = req.args().get("scope");
         String key = req.args().get("target");
-        if (!player.hasPermission(ShopMarket.USE) || !searchable(scope)) return false;
+        if (!player.hasPermission(ShopAccess.USE) || !searchable(scope)) return false;
         if (scope.equals("market")) return market.views.open(player, "quantity", Map.of("product", key));
         if (scope.equals("boxes")) {
             long before = nav.epoch(player.getUniqueId());
@@ -186,7 +187,7 @@ final class ShopSearch implements ShopBookmarks {
 
     private void save(Player player, String kind, String target, String keywords) {
         var shop = market.plugin.active();
-        if (shop == null || !player.hasPermission(ShopMarket.USE)) return;
+        if (shop == null || !player.hasPermission(ShopAccess.USE)) return;
         var saved = new Favorites(shop.journal().pool()).save(player.getUniqueId(), kind, target, keywords);
         market.views.reply(player, saved.thenApply(added -> market.messages.render(added ? "saved" : "already-saved")));
     }
@@ -211,7 +212,7 @@ final class ShopSearch implements ShopBookmarks {
             if (click.action() == MenuClick.Action.RIGHT) {
                 market.views.open(viewer, "favorite_edit", Map.of("pin", Long.toString(pin.id()),
                         "boxes", Boolean.toString(boxes), "query", ctx.args().getOrDefault("query", ""),
-                        "sample", ShopItems.encode(sample)));
+                        "sample", ShopItems.encodeSample(sample)));
             } else if (active && click.action() == MenuClick.Action.LEFT) go(viewer, pin);
         });
     }
@@ -254,7 +255,7 @@ final class ShopSearch implements ShopBookmarks {
     private boolean edit(OpenRequest req) {
         var shop = market.plugin.active();
         var player = req.viewer();
-        if (shop == null || !player.hasPermission(ShopMarket.USE)) return false;
+        if (shop == null || !player.hasPermission(ShopAccess.USE)) return false;
         var id = player.getUniqueId();
         var work = new Favorites(shop.journal().pool()).change(id, Long.parseLong(req.args().get("pin")),
                 Integer.parseInt(req.args().get("direction")), Boolean.parseBoolean(req.args().get("boxes")), query(req));

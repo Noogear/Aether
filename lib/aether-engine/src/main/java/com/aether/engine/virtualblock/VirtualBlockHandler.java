@@ -17,8 +17,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketType;
 import net.minecraft.network.protocol.PacketUtils;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundLevelEventPacket;
 import net.minecraft.network.protocol.game.ServerGamePacketListener;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
@@ -94,16 +96,17 @@ final class VirtualBlockHandler {
         int sequence = pkt.getSequence();
         if (!withinSameRegionReach(player, level, pos)
                 || !provider.canBreak(level.getWorld(), pos.getX(), pos.getY(), pos.getZ(), player.getBukkitEntity())) {
+            Packet<ClientGamePacketListener> clearOverride = null;
             if (pkt.getAction() == ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK) {
                 VirtualBlockSessionState st = sessionState(player);
                 st.clearMining();
-                VirtualBlockMiningSpeed.clearOverrideIfActive(player, st);
+                clearOverride = VirtualBlockMiningSpeed.buildClearOverridePacket(player, st);
             }
-            sendMaskSyncAndAck(player, level, pos, provider, sequence);
+            sendMaskSyncAndAck(player, level, pos, provider, sequence, clearOverride);
             return;
         }
-        BlockData maskData = provider.resolveMask(
-                level.uuid, pos.getX(), pos.getY(), pos.getZ(), player.getUUID(), player.getBukkitEntity()
+        BlockData maskData = provider.resolveAuthoritativeMask(
+                level.getWorld(), pos.getX(), pos.getY(), pos.getZ(), player.getBukkitEntity()
         );
         if (maskData == null) {
             player.connection.send(new ClientboundBlockChangedAckPacket(sequence));
@@ -123,8 +126,9 @@ final class VirtualBlockHandler {
             case START_DESTROY_BLOCK -> handleStartBreak(player, level, pos, sequence, provider, maskData, maskState, state);
             case ABORT_DESTROY_BLOCK -> {
                 state.clearMining();
-                VirtualBlockMiningSpeed.clearOverrideIfActive(player, state);
-                player.connection.send(new ClientboundBlockChangedAckPacket(sequence));
+                var clearOverride = VirtualBlockMiningSpeed.buildClearOverridePacket(player, state);
+                var ack = new ClientboundBlockChangedAckPacket(sequence);
+                player.connection.send(clearOverride != null ? new ClientboundBundlePacket(List.of(clearOverride, ack)) : ack);
             }
             case STOP_DESTROY_BLOCK -> handleStopBreak(player, level, pos, sequence, provider, maskData, maskState, state);
             default -> player.connection.send(new ClientboundBlockChangedAckPacket(sequence));
@@ -145,8 +149,8 @@ final class VirtualBlockHandler {
         float speed = VirtualBlockMiningSpeed.computeDestroyProgress(player, level, pos, maskState, profile);
         if (player.gameMode.isCreative() || speed >= 1.0F) {
             state.clearMining();
-            VirtualBlockMiningSpeed.clearOverrideIfActive(player, state);
-            finishBreak(player, level, pos, sequence, provider, maskData, maskState, state);
+            var clearOverride = VirtualBlockMiningSpeed.buildClearOverridePacket(player, state);
+            finishBreak(player, level, pos, sequence, provider, maskData, maskState, state, clearOverride);
             return;
         }
         if (profile != null) {
@@ -169,22 +173,21 @@ final class VirtualBlockHandler {
     ) {
         MiningSnapshot snap = state.mining();
         state.clearMining();
-        VirtualBlockMiningSpeed.clearOverrideIfActive(player, state);
+        var clearOverride = VirtualBlockMiningSpeed.buildClearOverridePacket(player, state);
         long packed = PackedPos.packBlock(pos.getX(), pos.getY(), pos.getZ());
         if (snap == null || !snap.worldId().equals(level.uuid) || snap.packedPos() != packed
                 || !VirtualBlockMiningSpeed.isValidBreak(player, level, pos, snap)) {
-            player.connection.send(new ClientboundBlockUpdatePacket(pos, maskState));
-            player.connection.send(new ClientboundBlockChangedAckPacket(sequence));
+            sendSyncBundle(player, pos, maskState, sequence, clearOverride);
             return;
         }
         BlockData brokenData = CraftBlockData.createData(snap.fakeState());
-        finishBreak(player, level, pos, sequence, provider, brokenData, snap.fakeState(), state);
+        finishBreak(player, level, pos, sequence, provider, brokenData, snap.fakeState(), state, clearOverride);
     }
 
     private void finishBreak(
             ServerPlayer player, ServerLevel level, BlockPos pos, int sequence,
             VirtualBlockProvider provider, BlockData brokenData, BlockState brokenState,
-            VirtualBlockSessionState state
+            VirtualBlockSessionState state, @Nullable Packet<ClientGamePacketListener> clearOverride
     ) {
         boolean creative = player.gameMode.isCreative();
         ItemStack tool = player.getMainHandItem();
@@ -193,25 +196,30 @@ final class VirtualBlockHandler {
                 player.getBukkitEntity(), level.getWorld(), pos.getX(), pos.getY(), pos.getZ(),
                 brokenData, CraftItemStack.asBukkitCopy(toolCopy), creative
         ));
-        sendBreakPackets(player, pos, sequence, brokenState, outcome);
+        player.connection.send(buildBreakBundle(pos, sequence, brokenState, outcome, clearOverride));
         if (!creative) {
             applySurvivalRewards(player, level, pos, brokenState, tool, toolCopy, outcome, state);
         }
     }
 
-    private static void sendBreakPackets(
-            ServerPlayer player, BlockPos pos, int sequence, BlockState brokenState, BreakOutcome outcome
+    static ClientboundBundlePacket buildBreakBundle(
+            BlockPos pos, int sequence, BlockState brokenState, BreakOutcome outcome,
+            @Nullable Packet<ClientGamePacketListener> clearOverride
     ) {
         BlockState nextState = outcome.nextMask() != null
                 ? toBlockState(outcome.nextMask())
                 : Blocks.BEDROCK.defaultBlockState();
-        player.connection.send(new ClientboundBlockUpdatePacket(pos, nextState));
-        player.connection.send(new ClientboundBlockChangedAckPacket(sequence));
+        int cap = 2 + (clearOverride != null ? 1 : 0) + (outcome.playBreakEffect() ? 1 : 0);
+        List<Packet<? super ClientGamePacketListener>> packets = new ArrayList<>(cap);
+        if (clearOverride != null) packets.add(clearOverride);
+        packets.add(new ClientboundBlockUpdatePacket(pos, nextState));
+        packets.add(new ClientboundBlockChangedAckPacket(sequence));
         if (outcome.playBreakEffect()) {
-            player.connection.send(new ClientboundLevelEventPacket(
+            packets.add(new ClientboundLevelEventPacket(
                     LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK, pos, Block.getId(brokenState), false
             ));
         }
+        return new ClientboundBundlePacket(packets);
     }
 
     private void applySurvivalRewards(
@@ -263,8 +271,8 @@ final class VirtualBlockHandler {
             game.handleUseItemOn(pkt);
             return;
         }
-        BlockData maskData = provider.resolveMask(
-                level.uuid, pos.getX(), pos.getY(), pos.getZ(), player.getUUID(), player.getBukkitEntity()
+        BlockData maskData = provider.resolveAuthoritativeMask(
+                level.getWorld(), pos.getX(), pos.getY(), pos.getZ(), player.getBukkitEntity()
         );
         if (maskData == null) {
             game.handleUseItemOn(pkt);
@@ -289,15 +297,29 @@ final class VirtualBlockHandler {
     }
 
     private static void sendMaskSyncAndAck(
-            ServerPlayer player, ServerLevel level, BlockPos pos, VirtualBlockProvider provider, int sequence
+            ServerPlayer player, ServerLevel level, BlockPos pos, VirtualBlockProvider provider,
+            int sequence, @Nullable Packet<ClientGamePacketListener> clearOverride
     ) {
-        BlockData mask = provider.resolveMask(
-                level.uuid, pos.getX(), pos.getY(), pos.getZ(), player.getUUID(), player.getBukkitEntity()
+        BlockData mask = provider.resolveAuthoritativeMask(
+                level.getWorld(), pos.getX(), pos.getY(), pos.getZ(), player.getBukkitEntity()
         );
-        if (mask != null) {
-            player.connection.send(new ClientboundBlockUpdatePacket(pos, toBlockState(mask)));
+        sendSyncBundle(player, pos, mask != null ? toBlockState(mask) : null, sequence, clearOverride);
+    }
+
+    private static void sendSyncBundle(
+            ServerPlayer player, BlockPos pos, @Nullable BlockState maskState,
+            int sequence, @Nullable Packet<ClientGamePacketListener> clearOverride
+    ) {
+        var ack = new ClientboundBlockChangedAckPacket(sequence);
+        if (maskState == null && clearOverride == null) {
+            player.connection.send(ack);
+            return;
         }
-        player.connection.send(new ClientboundBlockChangedAckPacket(sequence));
+        List<Packet<? super ClientGamePacketListener>> packets = new ArrayList<>(3);
+        if (clearOverride != null) packets.add(clearOverride);
+        if (maskState != null) packets.add(new ClientboundBlockUpdatePacket(pos, maskState));
+        packets.add(ack);
+        player.connection.send(new ClientboundBundlePacket(packets));
     }
 
     private static boolean withinSameRegionReach(ServerPlayer player, ServerLevel level, BlockPos pos) {

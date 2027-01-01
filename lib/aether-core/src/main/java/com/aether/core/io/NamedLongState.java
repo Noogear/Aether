@@ -116,12 +116,44 @@ public final class NamedLongState {
         inactive = Object2LongMaps.emptyMap();
     }
 
+    /** Immutable point-in-time copy of counter values for off-lock binary encoding. */
+    public static final class Snapshot {
+        private final int magic;
+        private final Layout layout;
+        private final long[] values;
+        private final Object2LongMap<String> inactive;
+
+        private Snapshot(int magic, Layout layout, long[] values, Object2LongMap<String> inactive) {
+            this.magic = magic;
+            this.layout = layout;
+            this.values = values;
+            this.inactive = inactive;
+        }
+
+        /** Encodes this immutable snapshot into the canonical binary counter format. */
+        public byte[] encode() {
+            return encodeState(magic, layout, values, inactive);
+        }
+    }
+
+    /** Captures a lightweight immutable snapshot (single {@code long[]} copy) for off-lock encoding. */
+    public Snapshot snapshot() {
+        return new Snapshot(magic, layout, values.clone(), inactive);
+    }
+
     public byte[] encode() {
+        return encodeState(magic, layout, values, inactive);
+    }
+
+    private static byte[] encodeState(int magic, Layout layout, long[] values, Object2LongMap<String> inactive) {
         var out = new ByteArrayOutputStream(256);
         int count = inactive.size();
         for (long value : values) if (value != 0) count++;
         if (count > LIMIT) throw new IllegalStateException("counter slot limit");
-        out.writeBytes(ByteBuffer.allocate(4).putInt(magic).array());
+        out.write((magic >>> 24) & 0xFF);
+        out.write((magic >>> 16) & 0xFF);
+        out.write((magic >>> 8) & 0xFF);
+        out.write(magic & 0xFF);
         write(out, count);
         for (int i = 0; i < values.length; i++) if (values[i] != 0) entry(out, layout.keys[i], values[i]);
         inactive.forEach((id, value) -> entry(out, id.getBytes(StandardCharsets.US_ASCII), value));

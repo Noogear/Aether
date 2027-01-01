@@ -1,9 +1,29 @@
-# 仅向无额外组件的原版物品附加单件参考卖价，5 秒更新一次。
+# 仅向无额外组件的原版物品附加单件参考卖价。
 worth-overlay: false
+# 参考卖价叠加层刷新间隔（秒，1-300）。
+worth-refresh-seconds: 5
 # 数据包和物品库重载已自动触发。启用此项还会合并客户端配方同步通知。
 observe-recipes: false
 # 使用 24 小时 EMA 平滑参与定价的人数，关闭时使用当前在线人数。
 smooth-online: true
+# 报价与 P2P 订单确认有效期（秒，5-300）。
+quote-ttl-seconds: 30
+# 单笔官方市场交易允许的最大组数（1-36，1 组按物品最大堆叠计）。
+max-trade-stacks: 36
+# 热门池/契约资源锁争用时的最大异步排队等待时间（毫秒，0 关闭排队）。
+lock-wait-ms: 1500
+# 并发导致报价版本落后时的最大透明重试次数（0-5，仅在总价与税额完全不变时重试）。
+max-quote-retries: 2
+# 是否允许拥有 aethershop.admin 权限的管理员在创造模式下交易与测试（官店与箱店共用）。
+allow-admin-creative: true
+# 搜索框关键词最大长度（16-200）。
+search-max-length: 100
 # 每个玩家独立计算拍卖和求购的订单上限。期限单位为秒，仅影响新订单。
 order-cap: 10
 order-seconds: 86400
+# 到期拍卖/求购的后台结算轮询间隔（秒，1-300）。
+order-expire-poll-seconds: 10
+# 到期结算失败后的重试退避时长（分钟，1-1440）。
+order-retry-backoff-minutes: 15
+# 拍卖出价弹窗快捷加价幅度（基点，1000=+10%，5000=+50%）。
+bid-quick-steps-bps: [1000, 5000]
