@@ -16,7 +16,7 @@ import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.LedgerRoutingPolicy;
 import com.aether.gameplay.economy.LedgerTransfer;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TxChannel;
 import org.junit.jupiter.api.Test;
@@ -110,7 +110,19 @@ final class AetherEconomyTest {
                 try (var ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> { throw new AssertionError(ex); })) {
                     var adjustment = ledger.setBalance(zero, "test", user, wallet, coins, 10000, "noop");
                     assertEquals(restart, assertInstanceOf(TransferResult.Committed.class, adjustment).idempotentReplay());
-                    var receipt = assertInstanceOf(TransferResult.Committed.class, ledger.submit(tx).get(5, TimeUnit.SECONDS));
+                    assertEquals(EconomyError.IDEMPOTENCY_CONFLICT, assertInstanceOf(TransferResult.Rejected.class,
+                            ledger.setBalance(zero, "test", user, wallet, coins, 10001, "different target")).error());
+                    var gate = new java.util.concurrent.CompletableFuture<Void>();
+                    var pending = ledger.submit(() -> {
+                        gate.join();
+                        return ledger.executeAtomic(tx);
+                    });
+                    var barrier = ledger.flush();
+                    assertFalse(barrier.isDone());
+                    gate.complete(null);
+                    barrier.get(5, TimeUnit.SECONDS);
+                    org.junit.jupiter.api.Assertions.assertNotNull(ledger.durableReceipt(tx.txId()).join());
+                    var receipt = assertInstanceOf(TransferResult.Committed.class, pending.get(5, TimeUnit.SECONDS));
                     assertEquals(restart, receipt.idempotentReplay());
                     assertEquals(50L, receipt.deltas().get(new TransferResult.BalanceKey(wallet, coins)));
                     assertEquals(7L, receipt.deltas().get(new TransferResult.BalanceKey(wallet, dust)));

@@ -26,3 +26,7 @@ economy:
     ISLAND_BANK: "Island bank"
     VAULT: "Vault"
     SYSTEM: "System"
+    BLACK_MARKET: "Black market"
+    PLAYER_SHOP: "Player shop"
+    BUY_ORDER: "Buy order"
+    REFUND: "Refund"

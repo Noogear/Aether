@@ -20,8 +20,11 @@ public final class SnapshotPlan {
     final String blueprint;
     final String dimensions;
     final String primary;
+    final long captured;
 
-    SnapshotPlan(List<Column> columns, Map<String, IslandSpot> homes, String blueprint, String dimensions, String primary) {
+    SnapshotPlan(List<Column> columns, Map<String, IslandSpot> homes, String blueprint, String dimensions, String primary, String name) {
+        int dash = name.indexOf('-');
+        captured = Long.parseLong(dash > 0 ? name.substring(0, dash) : name);
         this.columns = List.copyOf(columns);
         this.homes = Map.copyOf(homes);
         this.blueprint = blueprint;

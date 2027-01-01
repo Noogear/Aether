@@ -34,6 +34,7 @@ import static com.aether.sky.addon.bank.BankFixtures.handle;
 import static com.aether.sky.addon.bank.BankFixtures.proxy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -184,7 +185,12 @@ final class BankSettlementTest {
             case "flush" -> CompletableFuture.completedFuture(0);
             default -> throw new AssertionError(m);
         });
-        var sky = proxy(SkyService.class, (p, m, args) -> configured.get());
+        var sky = proxy(SkyService.class, (p, m, args) -> switch (m.getName()) {
+            case "currency" -> configured.get();
+            case "island" -> island.id().equals(args[0]) ? island : null;
+            case "trusted" -> true;
+            default -> throw new AssertionError(m);
+        });
         try (var io = new BackgroundIoExecutor("liquidate", 2);
              var db = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("cash.db"), "sky"), io);
              var books = new BankBooks(handle(db), Object2LongMaps::emptyMap, io)) {
@@ -195,6 +201,12 @@ final class BankSettlementTest {
                 var bank = new Treasury(io, sky, ledger, ignored -> CompletableFuture.completedFuture(false), books, () -> config);
                 assertThrows(SkyProblem.class, () -> bank.liquidation(island));
                 bank.ready = true;
+                var refund = UUID.randomUUID();
+                assertNull(bank.reserveCredit(refund, UUID.randomUUID(), coin));
+                try (var fence = bank.reserveCredit(refund, island.id(), coin)) {
+                    assertNotNull(fence);
+                    assertThrows(SkyProblem.class, () -> bank.liquidation(island));
+                }
                 funds.set(501);
                 if (policy == BankConfig.Delete.REFUND_OWNER) {
                     assertThrows(java.util.concurrent.CompletionException.class, () -> bank.liquidation(island).join());

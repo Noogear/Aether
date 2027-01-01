@@ -1,0 +1,61 @@
+id: market
+mode: container
+title: '<dark_aqua><bold>${brand}</bold></dark_aqua><dark_gray>${market}</dark_gray>'
+options:
+  min-click-delay: 150
+layout:
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '<HSTpBIX>'
+icons:
+  '.':
+    source: 'shop:entries'
+    display: {}
+    icons:
+      - condition: '{source.loading} && {slot.is_center}'
+        display: { material: CLOCK, name: '<yellow>${loading}</yellow>' }
+        actions: []
+      - condition: '{source.empty} && {slot.is_center}'
+        display: { material: MAP, name: '<yellow>${empty-market}</yellow>', lore: ['${empty-market-hint}'] }
+        actions: { left: ['open: market'] }
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+        actions: []
+  '<':
+    display: { material: ARROW, name: '${previous}' }
+    actions: { left: ['page: prev'] }
+    icons:
+      - condition: '!{page.has_prev}'
+        display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+        actions: []
+  'H':
+    display: { material: COMPASS, name: '${home}' }
+    actions: { left: ['open: hub'] }
+  'S':
+    display: { material: SPYGLASS, name: '<aqua>${search}</aqua>', lore: ['${search-tip}', '${reset}'] }
+    actions: { left: ['open: search scope=market query={arg.query}'], right: ['open: market'] }
+  'T':
+    display: { material: CLOCK, name: '<aqua>${trends}</aqua>', lore: ['${trends-tip}'] }
+    actions: { left: ['open: trends'] }
+  'p':
+    display: { material: PAPER, name: '<white>${page}</white>', lore: ['${page-market}', '${save-section}'] }
+    actions: { left: ['open: save_favorite kind=market target={arg.query}'], right: ['open: favorites'] }
+  'B':
+    display: { material: CHEST, name: '<gold>${basket}</gold>', lore: ['${basket-tip}'] }
+    actions: { left: ['open: basket'] }
+  'I':
+    display: { material: ENDER_CHEST, name: '<green>${inbox}</green>', lore: ['${inbox-tip}'] }
+    actions: { left: ['open: inbox'] }
+  'X':
+    display: { material: BARRIER, name: '${close}' }
+    actions: { left: ['close'] }
+  '>':
+    display: { material: ARROW, name: '${next}' }
+    actions: { left: ['page: next'] }
+    icons:
+      - condition: '!{page.has_next}'
+        display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+        actions: []

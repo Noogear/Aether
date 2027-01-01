@@ -1,0 +1,49 @@
+id: manager
+mode: dialog
+title: '<aqua><bold>${manager}</bold></aqua>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+options: { seamless: false }
+body:
+  sample:
+    type: item
+    source: 'shop:sample'
+    per-page: 1
+    display: { width: 40, height: 40, show-tooltip: true }
+  details:
+    type: plain_message
+    display:
+      contents:
+        - '{trade.summary}'
+        - '${manager-help}'
+      width: 320
+buttons:
+  prices:
+    display: { label: '<aqua>${prices}</aqua>' }
+    actions: ['open: owner_action shop={arg.shop} version={arg.version} action=prices']
+  history:
+    display: { label: '${history}' }
+    actions: ['open: history shop={arg.shop} version={arg.version}']
+  pause:
+    buttons:
+      - condition: '!{arg.paused}'
+        display: { label: '<gold>${pause}</gold>' }
+        actions: ['open: owner_action shop={arg.shop} version={arg.version} action=pause']
+  stock:
+    buttons:
+      - condition: '{arg.paused}'
+        display: { label: '${stock}' }
+        actions: ['open: owner_action shop={arg.shop} version={arg.version} action=stock']
+  resume:
+    buttons:
+      - condition: '{arg.paused}'
+        display: { label: '<green>${resume}</green>' }
+        actions: ['open: owner_action shop={arg.shop} version={arg.version} action=resume']
+  remove:
+    display: { label: '<red>${remove}</red>' }
+    actions: ['open: owner_action shop={arg.shop} version={arg.version} action=remove']
+exit-action:
+  display: { label: '<gray>${back}</gray>' }
+  actions: ['open: back']

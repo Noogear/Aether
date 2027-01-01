@@ -1,11 +1,17 @@
 package com.aether.gameplay.economy;
 
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.gameplay.economy.LedgerRoutingPolicy.CompositeRoutingRequest;
+import com.aether.gameplay.economy.LedgerRoutingPolicy.Decision;
+import com.aether.gameplay.economy.LedgerRoutingPolicy.RoutingRequest;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * Core multi-currency ACID ledger SPI registered in {@code AetherServiceHub} by {@code AetherEconomy}.
@@ -80,42 +86,76 @@ public interface EconomyLedgerService {
         return route(request, false);
     }
 
-    private TransferResult route(LedgerRoutingPolicy.RoutingRequest request, boolean income) {
-        LedgerRoutingPolicy policy = routingPolicy();
-        LedgerRoutingPolicy.Context ctx = request.context();
-        CurrencySpec spec = currencies().find(request.currency());
-        if (spec == null) {
-            return new TransferResult.Rejected(ctx.txId(), EconomyError.UNKNOWN_CURRENCY, "Unknown currency: " + request.currency().code());
-        }
-        if (policy != null) {
-            var plan = income ? policy.planIncome(request, this) : policy.planExpense(request, this);
-            if (plan instanceof LedgerRoutingPolicy.Decision.Deny deny) {
-                return new TransferResult.Rejected(ctx.txId(), deny.error(), deny.detail());
-            }
-            if (plan instanceof LedgerRoutingPolicy.Decision.Allow allow) return executeRouted(request, income, allow);
-        }
-        AccountId account = AccountId.player(request.ownerId());
-        LedgerTransfer tx = income
-                ? LedgerTransfer.mint(ctx.txId(), ctx.channel(), ctx.sourcePlugin(), request.actorId(), account, spec, request.amountMinor(), ctx.note())
-                : LedgerTransfer.burn(ctx.txId(), ctx.channel(), ctx.sourcePlugin(), request.actorId(), account, spec, request.amountMinor(), ctx.note());
-        return executeAtomic(tx);
+    private TransferResult route(RoutingRequest request, boolean income) {
+        var order = new CompositeRoutingRequest(request.context(), request.ownerId(), request.actorId(),
+                request.islandId(), java.util.Map.of(request.currency(), request.amountMinor()));
+        return route(order, income, null, routingPolicy());
     }
 
-    private TransferResult executeRouted(LedgerRoutingPolicy.RoutingRequest request, boolean income,
-                                         LedgerRoutingPolicy.Decision.Allow allow) {
-        var ctx = request.context();
+    /** 规划所有币种后、账本执行前同步持久化调用方意图。调用方须在数据库工作线程执行。 */
+    default TransferResult routeCompositeExpense(CompositeRoutingRequest order, Consumer<LedgerTransfer> beforePost) {
+        return route(order, false, beforePost, routingPolicy());
+    }
+
+    default TransferResult routeCompositeExpense(CompositeRoutingRequest order) {
+        return route(order, false, null, routingPolicy());
+    }
+
+    /** 多币收入与支出共用预留和通知边界。 */
+    default TransferResult routeCompositeIncome(CompositeRoutingRequest order, Consumer<LedgerTransfer> beforePost) {
+        return route(order, true, beforePost, routingPolicy());
+    }
+
+    /** 显式选择仅用钱包的交易，不调用外部路由策略。 */
+    default TransferResult walletExpense(CompositeRoutingRequest order, Consumer<LedgerTransfer> beforePost) {
+        return route(order, false, beforePost, null);
+    }
+
+    private TransferResult route(CompositeRoutingRequest order, boolean income,
+                                 @Nullable Consumer<LedgerTransfer> beforePost, @Nullable LedgerRoutingPolicy policy) {
+        var ctx = order.context();
+        var legs = new ArrayList<LedgerTransfer.Leg>();
+        var permits = new ArrayList<Decision.Allow>();
         boolean committed = false;
         try {
-            if (!balanced(request, income, allow)) {
-                return new TransferResult.Rejected(ctx.txId(), EconomyError.ROUTING_REJECTED, "Inconsistent routed postings");
+            for (var entry : order.amounts().entrySet()) {
+                var request = new RoutingRequest(ctx, order.ownerId(), order.actorId(), order.islandId(),
+                        entry.getKey(), entry.getValue());
+                var spec = currencies().find(request.currency());
+                if (spec == null) {
+                    return new TransferResult.Rejected(ctx.txId(), EconomyError.UNKNOWN_CURRENCY, request.currency().code());
+                }
+                Decision plan = policy == null ? Decision.Direct.INSTANCE
+                        : income ? policy.planIncome(request, this) : policy.planExpense(request, this);
+                if (plan instanceof Decision.Deny deny) {
+                    return new TransferResult.Rejected(ctx.txId(), deny.error(), deny.detail());
+                }
+                if (plan instanceof Decision.Allow allow) {
+                    permits.add(allow);
+                    if (!balanced(request, income, allow)) {
+                        return new TransferResult.Rejected(ctx.txId(), EconomyError.ROUTING_REJECTED, "Inconsistent postings");
+                    }
+                    legs.addAll(allow.legs());
+                } else {
+                    legs.addAll(direct(request, spec, income).legs());
+                }
             }
-            var result = executeAtomic(new LedgerTransfer(ctx.txId(), ctx.channel(), ctx.sourcePlugin(),
-                    request.actorId(), allow.legs(), ctx.note()));
+            var transfer = new LedgerTransfer(ctx.txId(), ctx.channel(), ctx.sourcePlugin(), order.actorId(), legs, ctx.note());
+            if (beforePost != null) beforePost.accept(transfer);
+            var result = executeAtomic(transfer);
             committed = result instanceof TransferResult.Committed c && !c.idempotentReplay();
             return result;
         } finally {
-            notifyRoute(ctx.txId(), committed ? allow.onCommitted() : allow.onRejected());
+            finishRoutes(ctx.txId(), permits, committed);
         }
+    }
+
+    private static LedgerTransfer direct(RoutingRequest request, CurrencySpec spec, boolean income) {
+        var ctx = request.context();
+        var account = AccountId.player(request.ownerId());
+        return income
+                ? LedgerTransfer.mint(ctx.txId(), ctx.channel(), ctx.sourcePlugin(), request.actorId(), account, spec, request.amountMinor(), ctx.note())
+                : LedgerTransfer.burn(ctx.txId(), ctx.channel(), ctx.sourcePlugin(), request.actorId(), account, spec, request.amountMinor(), ctx.note());
     }
 
     private static boolean balanced(LedgerRoutingPolicy.RoutingRequest request, boolean income,
@@ -137,7 +177,11 @@ public interface EconomyLedgerService {
     private static boolean validPosting(LedgerRoutingPolicy.RoutingRequest request, boolean income, LedgerTransfer.Leg leg) {
         if (!request.currency().equals(leg.currency()) || leg.deltaMinor() == 0) return false;
         AccountId account = leg.account();
-        if (income) return (leg.deltaMinor() < 0) == AccountId.SYSTEM_FAUCET.equals(account);
+        if (income) {
+            if (leg.deltaMinor() < 0) return AccountId.SYSTEM_FAUCET.equals(account);
+            return account.type() == AccountId.Type.PLAYER || (request.islandId() != null
+                    && account.equals(AccountId.island(request.islandId())));
+        }
         if (leg.deltaMinor() > 0) return AccountId.SYSTEM_SINK.equals(account);
         if (!leg.requireNonNegative()) return false;
         return switch (account.type()) {
@@ -147,13 +191,20 @@ public interface EconomyLedgerService {
         };
     }
 
-    private void notifyRoute(UUID tx, @Nullable Runnable action) {
-        if (action == null) return;
-        try {
-            action.run();
-        } catch (RuntimeException ex) {
-            LoggerFactory.getLogger(EconomyLedgerService.class).error("Routing notification failed for {}", tx, ex);
-            retryNotification(tx, action);
+    private void finishRoutes(UUID tx, List<Decision.Allow> permits, boolean committed) {
+        // 账本的重试队列按交易号去重，失败的多条通知必须合并提交。
+        if (permits.isEmpty()) return;
+        List<Runnable> failures = new ArrayList<>();
+        for (var permit : committed ? permits : permits.reversed()) {
+            var action = committed ? permit.onCommitted() : permit.onRejected();
+            if (action == null) continue;
+            try {
+                action.run();
+            } catch (RuntimeException ex) {
+                LoggerFactory.getLogger(EconomyLedgerService.class).error("Routing notification failed for {}", tx, ex);
+                failures.add(action);
+            }
         }
+        if (!failures.isEmpty()) retryNotification(tx, () -> failures.forEach(Runnable::run));
     }
 }

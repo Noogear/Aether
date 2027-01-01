@@ -111,6 +111,15 @@ public final class SharedDatabaseRegistry {
 
     /** Reserves one completion per publication before invoking the listener outside the registry lock. */
     public Registration onPublishAsync(String domain, Function<Handle, CompletableFuture<Void>> action) {
+        return subscribe(domain, action, false);
+    }
+
+    /** Attaches a self-gated consumer. Only consumers joining before initialization take part in the startup barrier. */
+    public Registration attachAsync(String domain, Function<Handle, CompletableFuture<Void>> action) {
+        return subscribe(domain, action, true);
+    }
+
+    private Registration subscribe(String domain, Function<Handle, CompletableFuture<Void>> action, boolean late) {
         Objects.requireNonNull(domain, "domain");
         Objects.requireNonNull(action, "action");
         Handle current;
@@ -118,7 +127,7 @@ public final class SharedDatabaseRegistry {
         synchronized (domains) {
             var state = domains.computeIfAbsent(domain, ignored -> new DomainState());
             current = state.handle;
-            call = current == null ? null : new Attachment(action, state.reserve());
+            call = current == null ? null : new Attachment(action, late && state.sealed ? new CompletableFuture<>() : state.reserve());
             state.listeners.add(action);
         }
         if (call != null) call.start(Objects.requireNonNull(current));

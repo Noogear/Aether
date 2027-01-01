@@ -1,4 +1,4 @@
-package com.aether.gameplay.economy;
+package com.aether.core.math;
 
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ZeroAlloc;

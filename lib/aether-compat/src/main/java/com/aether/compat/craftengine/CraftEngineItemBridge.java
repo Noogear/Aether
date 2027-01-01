@@ -33,7 +33,7 @@ final class CraftEngineItemBridge {
                 : Key.parseable(CraftEngineCompatModule.NAMESPACE + ":" + id);
     }
 
-    static @Nullable ItemStack buildItem(String id, @Nullable Player contextPlayer) {
+    private static @Nullable BukkitItemDefinition definition(String id) {
         if (!isValidItemId(id)) return null;
         BukkitItemDefinition definition;
         if (id.indexOf(':') >= 0) {
@@ -44,6 +44,23 @@ final class CraftEngineItemBridge {
         } else {
             definition = CraftEngineItems.byId(id);
         }
+        return definition;
+    }
+
+    static com.aether.engine.item.CustomItemProvider.@Nullable CraftingRemainder craftingRemainder(String id) {
+        var definition = definition(id);
+        if (definition == null || !(definition.settings().craftRemainder()
+                instanceof net.momirealms.craftengine.core.item.recipe.remainder.FixedCraftRemainder fixed)) return null;
+        var input = definition.buildItem(net.momirealms.craftengine.core.item.ItemBuildContext.empty(), 1);
+        var output = fixed.remainder(definition.id(), input);
+        if (output == null || output.isEmpty() || output.count() < 1) return null;
+        var key = output.id();
+        String canonical = key.namespace().equals("minecraft") ? key.toString() : CraftEngineCompatModule.NAMESPACE + ":" + key;
+        return new com.aether.engine.item.CustomItemProvider.CraftingRemainder(canonical, output.count());
+    }
+
+    static @Nullable ItemStack buildItem(String id, @Nullable Player contextPlayer) {
+        var definition = definition(id);
         if (definition == null) return null;
         return contextPlayer != null ? definition.buildBukkitItem(contextPlayer) : definition.buildBukkitItem();
     }

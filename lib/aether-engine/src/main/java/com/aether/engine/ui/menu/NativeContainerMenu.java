@@ -316,7 +316,8 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
         if (playerInvClickHandler == null || mergedLowerCanvas || slotId < topSize || slotId >= slots.size()) return false;
         if (state.allowThrottledClick()) {
             int hotbar = input == ContainerInput.SWAP ? button : -1;
-            playerInvClickHandler.accept(new MenuClick(viewer, this, slotId, NativeMenuGeometry.mapAction(button, input), hotbar, false));
+            int index = slots.get(slotId).getContainerSlot();
+            playerInvClickHandler.accept(new MenuClick(viewer, this, index, NativeMenuGeometry.mapAction(button, input), hotbar, false));
         }
         if (!closed) NativeMenuSync.syncBlockedInteraction(this, topContainer, playerInventory, topSize, slotId, button, input);
         return true;

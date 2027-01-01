@@ -42,7 +42,7 @@ public final class MessageBundle implements Reloadable, Translator {
     private final String prefix;
     private final Path directory;
     private final Function<String, @Nullable InputStream> resource;
-    private record Snapshot(MiniMessageTranslationStore store, Map<String, TranslatableComponent> keys) {}
+    private record Snapshot(MiniMessageTranslationStore store, Map<String, TranslatableComponent> keys, Set<Locale> languages) {}
     private volatile Snapshot snapshot;
 
     public MessageBundle(String id, Plugin plugin, ComponentContext context) {
@@ -78,6 +78,7 @@ public final class MessageBundle implements Reloadable, Translator {
 
     private Snapshot load() {
         var keys = new HashMap<String, TranslatableComponent>();
+        var languages = new LinkedHashSet<Locale>();
         var next = MiniMessageTranslationStore.create(name);
         next.defaultLocale(Locale.SIMPLIFIED_CHINESE);
         for (String id : locales(directory)) {
@@ -88,6 +89,7 @@ public final class MessageBundle implements Reloadable, Translator {
                     .defaultResource(() -> resource.apply(file))
                     .syncMode(YamlSync.SyncMode.MERGE_MISSING).build().get();
             var locale = Objects.requireNonNull(Translator.parseLocale(id));
+            languages.add(locale);
             String label = messages.getOrDefault("prefix", "");
             messages.forEach((key, value) -> {
                 keys.computeIfAbsent(key, k -> Component.translatable(prefix + k));
@@ -97,7 +99,7 @@ public final class MessageBundle implements Reloadable, Translator {
                 if (id.equals(FALLBACK)) next.register(prefix + key, Locale.CHINESE, template);
             });
         }
-        return new Snapshot(next, Collections.unmodifiableMap(keys));
+        return new Snapshot(next, Collections.unmodifiableMap(keys), Set.copyOf(languages));
     }
 
     @Override public Key name() { return name; }
@@ -185,6 +187,16 @@ public final class MessageBundle implements Reloadable, Translator {
 
     public void send(Audience target, String key, TagResolver... tags) {
         target.sendMessage(render(key, (Object[]) tags));
+    }
+
+    /** Pre-render immutable text for packet projections that cannot access live players. */
+    public Map<Locale, String> translations(String key, Object... args) {
+        var message = render(key, args);
+        var values = new HashMap<Locale, String>();
+        for (var locale : snapshot.languages()) {
+            values.put(locale, SafeMiniMessage.plainText(GlobalTranslator.render(message, locale)));
+        }
+        return Map.copyOf(values);
     }
 
     public String text(@Nullable Player viewer, String key, Object... args) {

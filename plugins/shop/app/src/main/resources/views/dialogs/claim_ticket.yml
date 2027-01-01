@@ -1,0 +1,28 @@
+id: claim_ticket
+mode: dialog
+title: '<aqua><bold>${claim_ticket}</bold></aqua>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  details:
+    type: plain_message
+    display:
+      contents:
+        - '${ticket-help}'
+        - '{form.problem}'
+      width: 320
+inputs:
+  ticket:
+    type: text
+    display:
+      label: '${ticket}'
+      max-length: 36
+buttons:
+  submit:
+    display: { label: '<green>${claim}</green>' }
+    actions: ['open: submit_claim_ticket ticket={input.ticket}']
+exit-action:
+  display: { label: '<gray>${cancel}</gray>' }
+  actions: ['back']

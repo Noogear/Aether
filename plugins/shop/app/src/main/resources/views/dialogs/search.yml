@@ -1,0 +1,48 @@
+id: search
+mode: dialog
+title: '<aqua><bold>${search}</bold></aqua>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  guide:
+    body:
+      - condition: '!{arg.searched}'
+        display: { contents: ['${search-help}'] }
+      - condition: '!{arg.found}'
+        display: { contents: ['${no-matches}'] }
+      - display: { contents: ['${choose-match}'] }
+  results:
+    type: item
+    source: 'shop:hits'
+    per-page: 5
+    body:
+      - condition: '{slot.has_item}'
+        display:
+          width: 24
+          height: 24
+          description: { contents: ['${hit-name}'], width: 250 }
+        actions: ['open: search_hit scope={arg.scope} target={search.id}']
+inputs:
+  product:
+    type: text
+    display: { label: '${keyword}', max-length: 100, initial: '{arg.query}' }
+buttons:
+  submit:
+    display: { label: '<green>${search-go}</green>' }
+    actions: ['open: submit_search scope={arg.scope} product={input.product}']
+  all:
+    display: { label: '<aqua>${full-results}</aqua>' }
+    actions: ['open: submit_search scope={arg.scope} product={input.product} action=all']
+  save:
+    display: { label: '<gold>${favorite}</gold>' }
+    actions: ['open: submit_search scope={arg.scope} product={input.product} action=save']
+  clear:
+    buttons:
+      - condition: '{arg.searched}'
+        display: { label: '${clear}' }
+        actions: ['open: submit_search scope={arg.scope}']
+exit-action:
+  display: { label: '<gray>${cancel}</gray>' }
+  actions: ['back']

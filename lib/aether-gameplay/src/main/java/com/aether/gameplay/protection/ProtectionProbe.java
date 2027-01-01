@@ -1,5 +1,6 @@
 package com.aether.gameplay.protection;
 
+import com.aether.gameplay.common.EventProbe;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -33,15 +34,10 @@ final class ProtectionProbe {
     private record FilteredListeners(RegisteredListener[] rawRef, RegisteredListener[] preMonitor) {}
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ProtectionProbe.class);
-    private static final ScopedValue<Boolean> PROBING = ScopedValue.newInstance();
 
     private final ConcurrentHashMap<HandlerList, FilteredListeners> listenerCache = new ConcurrentHashMap<>(8);
 
     ProtectionProbe() {}
-
-    static boolean isProbing() {
-        return PROBING.isBound() && Boolean.TRUE.equals(PROBING.get());
-    }
 
     void clearCache() {
         listenerCache.clear();
@@ -50,7 +46,7 @@ final class ProtectionProbe {
     ProtectionVerdict probe(
             Player player, World world, int blockX, int blockY, int blockZ, ProtectionAction action
     ) {
-        if (isProbing() || Bukkit.getServer() == null) return ProtectionVerdict.DEFAULT_ALLOW;
+        if (EventProbe.active() || Bukkit.getServer() == null) return ProtectionVerdict.DEFAULT_ALLOW;
         if (action == ProtectionAction.DAMAGE_ENTITY || action == ProtectionAction.DAMAGE_PLAYER) {
             return ProtectionVerdict.DEFAULT_ALLOW;
         }
@@ -59,7 +55,7 @@ final class ProtectionProbe {
             return ProtectionVerdict.DEFAULT_ALLOW;
         }
         Block block = world.getBlockAt(blockX, blockY, blockZ);
-        return ScopedValue.where(PROBING, Boolean.TRUE).call(() -> switch (action) {
+        return EventProbe.evaluate(() -> switch (action) {
             case BREAK, CUSTOM_BLOCK_BREAK, FURNITURE_BREAK -> probeBreak(player, block);
             case PLACE, CUSTOM_BLOCK_PLACE, FURNITURE_PLACE, CREATE_SHOP -> probePlace(player, world, block, blockX, blockY, blockZ);
             case OPEN_CONTAINER, INTERACT, CUSTOM_BLOCK_INTERACT, FURNITURE_INTERACT, TRADE_SHOP -> probeInteract(player, block);

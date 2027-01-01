@@ -212,6 +212,10 @@ final class LocalePacketEncoder {
     }
 
     private static @Nullable Locale localeOf(Connection conn) {
-        return conn.channel.attr(PaperAdventure.LOCALE_ATTRIBUTE).get();
+        return localeOf(conn.channel);
+    }
+
+    static @Nullable Locale localeOf(io.netty.channel.Channel channel) {
+        return channel.attr(PaperAdventure.LOCALE_ATTRIBUTE).get();
     }
 }

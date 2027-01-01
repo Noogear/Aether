@@ -55,8 +55,8 @@ public final class VersioningConvention implements Plugin<Project> {
         root.setVersion(rootResolved.version());
 
         for (Project sub : root.getSubprojects()) {
-            sub.setGroup(groupValue);
             ReleaseUnit unit = ReleaseUnit.forProjectPath(sub.getPath());
+            sub.setGroup(unit.moduleGroup(groupValue));
             AetherVersionResolver.ResolvedVersion resolved = resolvedByUnit.computeIfAbsent(unit, resolver::resolve);
             sub.setVersion(resolved.version());
         }

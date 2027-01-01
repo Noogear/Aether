@@ -298,7 +298,12 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
         for (var leg : transfer.legs()) {
             if (currencies().find(leg.currency()) != null) balanceMinor(leg.account(), leg.currency());
         }
-        return caches.transact(transfer.txId(), stripes.orderFor(transfer.txId(), transfer.legs()), () -> applyLockedTransfer(transfer));
+        var result = caches.transact(transfer.txId(), stripes.orderFor(transfer.txId(), transfer.legs()), () -> applyLockedTransfer(transfer));
+        if (result instanceof TransferResult.Committed paid && paid.idempotentReplay()
+                && !paid.deltas().equals(transfer.deltas())) {
+            return new TransferResult.Rejected(transfer.txId(), EconomyError.IDEMPOTENCY_CONFLICT, "Posting mismatch");
+        }
+        return result;
     }
 
     @Override
@@ -307,7 +312,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
     }
 
     CompletableFuture<TransferResult> submit(Supplier<TransferResult> operation) {
-        return io.supply(() -> {
+        return batcher.submit(() -> {
             var result = operation.get();
             if (result instanceof TransferResult.Committed paid) batcher.flushWhile(() -> caches.pending(paid.txId()));
             return result;
@@ -330,12 +335,17 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
         long maxBalance = spec.rules().maxBalanceMinor();
         if (targetMinor > maxBalance) return new TransferResult.Rejected(txId, EconomyError.BALANCE_CAP_EXCEEDED, "Cap exceeded");
         balanceMinor(account, currency);
-        return caches.transact(txId, stripes.orderFor(txId, account), () -> {
+        var result = caches.transact(txId, stripes.orderFor(txId, account), () -> {
             Long current = balanceIfReady(account, currency);
             if (current == null) return new TransferResult.Rejected(txId, EconomyError.STORAGE_BUSY, "Account loading");
             return applyLockedTransfer(new LedgerTransfer(txId, TxChannel.ADMIN, sourcePlugin, actorId,
                     List.of(new LedgerTransfer.Leg(account, currency, targetMinor - current, true, maxBalance)), note));
         });
+        if (result instanceof TransferResult.Committed paid && paid.idempotentReplay()
+                && !paid.postBalances().equals(java.util.Map.of(new BalanceKey(account, currency), targetMinor))) {
+            return new TransferResult.Rejected(txId, EconomyError.IDEMPOTENCY_CONFLICT, "Adjustment mismatch");
+        }
+        return result;
     }
 
     private TransferResult applyLockedTransfer(LedgerTransfer transfer) {

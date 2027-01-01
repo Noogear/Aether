@@ -53,6 +53,13 @@ public interface SkyService {
     IslandModifierService modifiers();
     /** Stages extension data for the reset transaction and publishes its cache changes on success. */
     record ResetChange(SqlSession.SqlVoidWork write, Runnable publish, boolean resetSize) {}
+    /** Tracks the decision across a service restart without redoing a physical withdrawal. */
+    interface Storage {
+        Registration bind(IslandStorageParticipant participant);
+        CompletableFuture<@Nullable Boolean> committed(UUID island, UUID operation);
+    }
+    Storage islandStorage();
+
     Registration onReset(String id, Function<Island, @Nullable ResetChange> prepare);
 
     /** Rechecks upgrade access and commits the tier alongside the new area under the island lock. */

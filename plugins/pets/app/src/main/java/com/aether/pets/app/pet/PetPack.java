@@ -23,8 +23,6 @@ import com.aether.pets.app.config.PetsConfig;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /** One validated content revision. Existing scenes retain their original bindings until replaced. */
@@ -60,16 +58,9 @@ public record PetPack(ConfigHandle<PetsConfig> config, ViewCatalog views,
         Consumer<String> fail = message -> { throw new IllegalArgumentException(message); };
         var traits = actions.prepare(requests, fail);
         var models = PetAppearanceCompiler.prepareCatalog(requests, catalog, fail);
-        var ready = awaitCompilation(owner, EntityStatePatch.compileBatchAsync(owner.scheduler(), null, requests));
+        var ready = owner.scheduler().awaitCompilation(EntityStatePatch.compileBatchAsync(owner.scheduler(), null, requests));
         traits.accept(ready);
         return models.apply(ready);
-    }
-
-    private static <T> T awaitCompilation(AetherPlugin owner, CompletableFuture<T> future) {
-        if (future.isDone()) return future.join();
-        if (owner.scheduler().isTickThread()) throw new IllegalStateException("Native compilation did not inline");
-        // Only reload preparation runs on the managed DISK executor. No wait under the commit gate.
-        return future.orTimeout(30, TimeUnit.SECONDS).join();
     }
 
     private static PetTemplateLoader.PetCatalog templates(AetherPlugin owner, PetsConfig cfg, long revision,

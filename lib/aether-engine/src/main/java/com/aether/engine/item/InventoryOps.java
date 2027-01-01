@@ -6,7 +6,13 @@ import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import com.aether.engine.internal.EngineInternals;
 import net.minecraft.world.CompoundContainer;
 import net.minecraft.world.Container;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
+import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
@@ -35,6 +41,45 @@ public final class InventoryOps {
     @FunctionalInterface
     public interface BlockPosConsumer {
         void accept(World world, int blockX, int blockZ);
+    }
+
+    /** Physical block backing is reported separately from mobile and virtual inventories. */
+    public enum ContainerKind { BLOCK, ENTITY, VIRTUAL_OR_UNKNOWN }
+
+    /** Receives exact coordinates, including both halves of a compound inventory. */
+    @FunctionalInterface
+    public interface BlockPos3DConsumer {
+        void accept(World world, int x, int y, int z);
+    }
+
+    /** Actual partner of a newly placed double chest, without creating a Bukkit block data wrapper. */
+    public static @Nullable BlockFace chestPartner(Block block) {
+        return partnerFace(((CraftBlock) block).getBlockState());
+    }
+
+    static @Nullable BlockFace partnerFace(BlockState state) {
+        if (!(state.getBlock() instanceof ChestBlock) || state.getValue(ChestBlock.TYPE) == ChestType.SINGLE) return null;
+        return CraftBlock.notchToBlockFace(ChestBlock.getConnectedDirection(state));
+    }
+
+    public static ContainerKind forEachBlockPosition(Inventory inventory, BlockPos3DConsumer consumer) {
+        return inventory instanceof CraftInventory craft ? visitBlocks(craft.getInventory(), consumer)
+                : ContainerKind.VIRTUAL_OR_UNKNOWN;
+    }
+
+    private static ContainerKind visitBlocks(Container container, BlockPos3DConsumer consumer) {
+        if (container instanceof BlockEntity block && block.getLevel() != null) {
+            var pos = block.getBlockPos();
+            consumer.accept(block.getLevel().getWorld(), pos.getX(), pos.getY(), pos.getZ());
+            return ContainerKind.BLOCK;
+        }
+        if (container instanceof CompoundContainer pair) {
+            var first = visitBlocks(pair.container1, consumer);
+            var second = visitBlocks(pair.container2, consumer);
+            return first == second ? first : ContainerKind.VIRTUAL_OR_UNKNOWN;
+        }
+        if (container instanceof ContainerStock stock) return visitBlocks(stock.origin(), consumer);
+        return container instanceof net.minecraft.world.entity.Entity ? ContainerKind.ENTITY : ContainerKind.VIRTUAL_OR_UNKNOWN;
     }
 
     private InventoryOps() {}
@@ -130,11 +175,22 @@ public final class InventoryOps {
         return total;
     }
 
+    // 可信库存绕过自动化方向限制，仍遵循原版容器的物品类型限制。
+    static boolean accepts(Inventory inventory, ItemStack template) {
+        if (!(inventory instanceof CraftInventory craft)) return true;
+        var source = craft.getInventory();
+        if (source instanceof ContainerStock stock) return stock.canPlaceItem(0, EngineInternals.unwrapNmsItem(template));
+        if (source instanceof net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity box) {
+            return box.canPlaceItemThroughFace(0, EngineInternals.unwrapNmsItem(template), net.minecraft.core.Direction.UP);
+        }
+        return true;
+    }
+
     /** Computes maximum additional quantity of {@code template} that fits without mutating or wrapping NMS slots. */
     public static int availableSpace(Inventory inventory, ItemStack template) {
         Objects.requireNonNull(inventory, "inventory");
         Objects.requireNonNull(template, "template");
-        if (template.isEmpty()) return 0;
+        if (template.isEmpty() || !accepts(inventory, template)) return 0;
         int stackCap = effectiveStackCap(inventory, template);
         int limit = storageLimit(inventory);
         if (inventory instanceof CraftInventory craftInv) {
@@ -184,7 +240,7 @@ public final class InventoryOps {
         Objects.requireNonNull(inventory, "inventory");
         Objects.requireNonNull(template, "template");
         if (amount < 0) throw new IllegalArgumentException("amount must be >= 0: " + amount);
-        if (template.isEmpty() || amount == 0) {
+        if (template.isEmpty() || amount == 0 || !accepts(inventory, template)) {
             return amount;
         }
         int stackCap = effectiveStackCap(inventory, template);
@@ -363,13 +419,13 @@ public final class InventoryOps {
         sink.accept(slice);
     }
 
-    private static int storageLimit(Inventory inventory) {
+    static int storageLimit(Inventory inventory) {
         return inventory instanceof PlayerInventory
                 ? Math.min(PLAYER_STORAGE_SLOTS, inventory.getSize())
                 : inventory.getSize();
     }
 
-    private static int effectiveStackCap(Inventory inventory, ItemStack template) {
+    static int effectiveStackCap(Inventory inventory, ItemStack template) {
         return Math.max(1, Math.min(template.getMaxStackSize(), inventory.getMaxStackSize()));
     }
 }

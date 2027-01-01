@@ -245,6 +245,30 @@ final class MenuToolkitTest {
     }
 
     @Test
+    void consumingConfirmationRetainsParentDraftAndInvalidatesOutstandingRender() {
+        var hub = new ViewNavHub(SessionRegistry.forStandalone());
+        var id = UUID.randomUUID();
+        var hits = new java.util.concurrent.atomic.AtomicInteger();
+        hub.push(id, new ViewNavHub.NavFrame(new com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot(
+                "list", "main", 3, java.util.Map.of("query", "stone"), java.util.Map.of()), hits::incrementAndGet));
+        hub.push(id, new ViewNavHub.NavFrame(new com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot(
+                "review", "main", 1, java.util.Map.of(), java.util.Map.of()), () -> org.junit.jupiter.api.Assertions.fail("spent review")));
+        long before = hub.epoch(id);
+        assertFalse(hub.discardTop(id, "list"));
+        assertTrue(hub.discardTop(id, "review"));
+        assertFalse(hub.discardTop(id, "review"));
+        assertTrue(hub.epoch(id) > before);
+        assertEquals(0, hits.get());
+        assertTrue(hub.reopenTop(id));
+        assertEquals(1, hits.get());
+        assertEquals(3, hub.topSnapshot(id).page());
+        assertEquals("stone", hub.topSnapshot(id).args().get("query"));
+        hub.clear(id);
+        assertFalse(hub.reopenTop(id));
+        hub.close();
+    }
+
+    @Test
     void asyncNavigationReleasesOnThrowCancellationFailureAndOverlap() {
         var hub = new ViewNavHub(SessionRegistry.forStandalone());
         var id = UUID.randomUUID();

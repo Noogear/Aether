@@ -1,0 +1,61 @@
+id: my_orders
+mode: container
+title: '<dark_aqua><bold>${brand}</bold></dark_aqua><dark_gray>${my_orders}</dark_gray>'
+options:
+  min-click-delay: 150
+layout:
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '<HPOpSIX>'
+icons:
+  '.':
+    source: 'shop:entries'
+    display: {}
+    icons:
+      - condition: '{source.loading} && {slot.is_center}'
+        display: { material: CLOCK, name: '<yellow>${loading}</yellow>' }
+        actions: []
+      - condition: '{source.empty} && {slot.is_center}'
+        display: { material: MAP, name: '<yellow>${empty-my_orders}</yellow>', lore: ['${empty-my_orders-hint}'] }
+        actions: { left: ['open: orders'] }
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+        actions: []
+  '<':
+    display: { material: ARROW, name: '${previous}' }
+    actions: { left: ['page: prev'] }
+    icons:
+      - condition: '!{page.has_prev}'
+        display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+        actions: []
+  'H':
+    display: { material: COMPASS, name: '${home}' }
+    actions: { left: ['open: hub'] }
+  'P':
+    display: { material: WRITABLE_BOOK, name: '<gold>${order_create}</gold>', lore: ['${order-tip}'], glint: true }
+    actions: { left: ['open: order_create'] }
+  'O':
+    display: { material: BOOK, name: '<aqua>${orders}</aqua>' }
+    actions: { left: ['open: orders'] }
+  'p':
+    display: { material: PAPER, name: '<white>${page}</white>', lore: ['${page-my_orders}', '${save-section}'] }
+    actions: { left: ['open: save_favorite kind=my_orders target={arg.query}'], right: ['open: favorites'] }
+  'I':
+    display: { material: ENDER_CHEST, name: '<green>${inbox}</green>', lore: ['${inbox-tip}'] }
+    actions: { left: ['open: inbox'] }
+  'X':
+    display: { material: BARRIER, name: '${close}' }
+    actions: { left: ['close'] }
+  '>':
+    display: { material: ARROW, name: '${next}' }
+    actions: { left: ['page: next'] }
+    icons:
+      - condition: '!{page.has_next}'
+        display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+        actions: []
+  'S':
+    display: { material: SPYGLASS, name: '<aqua>${search}</aqua>', lore: ['${search-tip}', '${reset}'] }
+    actions: { left: ['open: search scope=my_orders query={arg.query}'], right: ['open: my_orders'] }

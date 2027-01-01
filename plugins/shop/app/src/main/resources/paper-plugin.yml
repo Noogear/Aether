@@ -1,0 +1,19 @@
+name: AetherShop
+version: '${version}'
+main: com.aether.shop.app.AetherShopPlugin
+api-version: '26.3'
+folia-supported: true
+description: 'Aether server shop with durable settlement and recoverable item delivery.'
+dependencies:
+  server:
+    AetherLib: { load: BEFORE, required: true, join-classpath: true }
+    AetherEconomy: { load: BEFORE, required: true, join-classpath: false }
+    AetherSky: { load: BEFORE, required: false, join-classpath: true }
+    AetherSky-Bank: { load: BEFORE, required: false, join-classpath: false }
+permissions:
+  aethershop.use:
+    description: 'Open the market, trade and collect deliveries.'
+    default: true
+  aethershop.admin:
+    description: 'Audit trades, resolve frozen transfers, refund unclaimed purchases and reload prices.'
+    default: op

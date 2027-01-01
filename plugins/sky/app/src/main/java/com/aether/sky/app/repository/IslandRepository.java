@@ -42,6 +42,7 @@ public final class IslandRepository {
     private final Cache<UUID, IslandData> hot;
     private final KeyedCoalescer.Loads<Island, IslandData> loads;
     private final ChangeListener listener;
+    private final com.aether.sky.app.storage.StorageTransactions storage;
     private final Logger logger;
     private final LongAdder loadsCompleted = new LongAdder();
     private final LongAdder commitsCompleted = new LongAdder();
@@ -62,7 +63,8 @@ public final class IslandRepository {
     private @Nullable CompletableFuture<Void> installing;
 
     public IslandRepository(BackgroundIoExecutor io, Logger logger, ChangeListener listener, IslandStore store,
-                            SkyConfig.Storage storageCfg, IslandPermissions flags) {
+                            SkyConfig.Storage storageCfg, IslandPermissions flags, com.aether.sky.app.storage.StorageTransactions storage) {
+        this.storage = storage;
         this.listener = listener;
         this.logger = logger;
         this.store = store;
@@ -87,6 +89,18 @@ public final class IslandRepository {
 
     public IslandGridDirectory.Index prepare(SqlSession session, IslandPermissions.LiveState policy) {
         return IslandGridDirectory.prepare(policy, add -> store.scanActive(session, 0, (data, _) -> add.accept(data)));
+    }
+
+    public CompletableFuture<@Nullable Boolean> storageDecision(UUID island, UUID operation) {
+        return store.t.db.readAsync(s -> {
+            var data = store.load(s, island);
+            if (data == null) return null;
+            if (!operation.toString().equals(data.meta().get(com.aether.sky.app.storage.StorageTransactions.MARKER))) return false;
+            return switch (data.status()) {
+                case ACTIVE, DELETING, SOFT_DELETED -> true;
+                default -> null;
+            };
+        });
     }
 
     public IslandData required(SqlSession session, UUID id) {
@@ -151,7 +165,15 @@ public final class IslandRepository {
         return withIslandLock(id, () -> load(id).thenCompose(data -> {
             var next = data.copy();
             action.accept(next);
-            return save(data, next, actor, kind);
+            if (kind != Kind.TRANSFER) return save(data, next, actor, kind);
+            var projected = directory.project(data, next);
+            directory.setFrozen(id, true);
+            return storage.run(data, com.aether.sky.api.IslandStorageParticipant.MutationKind.TRANSFER,
+                    next.owner(), who -> !projected.visitor(who), staged -> {
+                        var op = staged.meta().get(com.aether.sky.app.storage.StorageTransactions.MARKER);
+                        if (op != null) next.meta().put(com.aether.sky.app.storage.StorageTransactions.MARKER, op);
+                        return save(data, next, actor, kind);
+                    }).whenComplete((result, error) -> directory.setFrozen(id, false));
         }));
     }
 

@@ -1,0 +1,41 @@
+id: result
+mode: dialog
+title: '<aqua><bold>${result}</bold></aqua>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  sample:
+    type: item
+    source: 'shop:sample'
+    per-page: 1
+    display: { width: 40, height: 40, show-tooltip: true }
+  details:
+    type: plain_message
+    display:
+      contents:
+        - '{trade.summary}'
+      width: 320
+buttons:
+  repeat:
+    buttons:
+      - condition: '{arg.repeat} > 0'
+        display: { label: '<green>{trade.repeat}</green>' }
+        actions: ['open: choose shop={arg.shop} version={arg.version} side={arg.side} quantity={arg.repeat}']
+  change:
+    buttons:
+      - condition: '{arg.repeat} > 0'
+        display: { label: '<aqua>${change}</aqua>' }
+        actions: ['open: change shop={arg.shop} version={arg.version} side={arg.side} quantity={arg.quantity}']
+  mail:
+    buttons:
+      - condition: '{arg.inbox}'
+        display: { label: '<gold>${inbox}</gold>' }
+        actions: ['open: inbox']
+  browse:
+    display: { label: '${continue}' }
+    actions: ['open: back']
+exit-action:
+  display: { label: '<gray>${done}</gray>' }
+  actions: ['close']

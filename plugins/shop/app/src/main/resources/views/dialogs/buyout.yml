@@ -1,0 +1,30 @@
+id: buyout
+mode: dialog
+title: '<gold><bold>${buyout}</bold></gold>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+options: { seamless: false }
+events:
+  cancel: ['open: dismiss_order id={arg.id}']
+body:
+  sample:
+    type: item
+    source: 'shop:sample'
+    per-page: 1
+    display: { width: 40, height: 40, show-tooltip: true }
+  details:
+    type: plain_message
+    display:
+      contents:
+        - '{trade.summary}'
+        - '${review-limit}'
+      width: 320
+buttons:
+  submit:
+    display: { label: '{trade.action}' }
+    actions: ['open: accept_order id={arg.id}']
+exit-action:
+  display: { label: '<gray>${cancel}</gray>' }
+  actions: ['back']

@@ -1,6 +1,6 @@
 package com.aether.sky.addon.bank;
 
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import org.jspecify.annotations.Nullable;
 
 import java.util.HashSet;

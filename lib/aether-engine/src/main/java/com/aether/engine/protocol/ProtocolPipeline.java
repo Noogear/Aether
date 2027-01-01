@@ -25,6 +25,10 @@ import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Locale;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -39,6 +43,11 @@ import java.util.function.Consumer;
 @ThreadSafe
 public final class ProtocolPipeline implements AutoCloseable {
 
+    private static final Logger LOG = LoggerFactory.getLogger(ProtocolPipeline.class);
+    private static final String[] EXTERNAL_HANDLER_MARKERS = {
+            "packetevents", "pe_encoder", "pe_decoder", "viaversion", "protocol_lib"
+    };
+
     static final String HANDLER_NAME = "aether_protocol_pipeline";
     private static final Key LISTENER_KEY = Key.key("aether", "protocol_pipeline");
 
@@ -47,6 +56,8 @@ public final class ProtocolPipeline implements AutoCloseable {
     private final SessionInternalAccess sessionInternal;
     private final ConcurrentChainedInt2ObjectHashTable<Consumer<VirtualInteraction>> routes =
             new ConcurrentChainedInt2ObjectHashTable<>();
+    private final ItemPacketOverlayService overlays = new ItemPacketOverlayService();
+    public ItemPacketOverlayService itemOverlays() { return overlays; }
     private final ExternalMountRegistry externalMounts = new ExternalMountRegistry();
     private final AtomicReference<@Nullable VirtualBlockAccess> virtualBlocks = new AtomicReference<>();
     private final VirtualBlockAccess.Binder virtualBlockBinder = this::bindVirtualBlocks;
@@ -62,7 +73,7 @@ public final class ProtocolPipeline implements AutoCloseable {
         this.sessions = Objects.requireNonNull(sessions, "sessions");
         this.sessionInternal = sessions.requireCapability(SessionInternalAccess.class);
         this.duplexShared = new ProtocolDuplexHandler.Shared(
-                sessionInternal, loops, routes, externalMounts, virtualBlocks, pipelineOrderWarning
+                sessionInternal, loops, routes, externalMounts, virtualBlocks, pipelineOrderWarning, overlays
         );
         sessions.bindCapability(ExternalMountAccess.class, externalMounts);
         sessions.bindCapability(VirtualBlockAccess.Binder.class, virtualBlockBinder);
@@ -128,6 +139,22 @@ public final class ProtocolPipeline implements AutoCloseable {
 
     public int registeredRouteCount() {
         return routes.size();
+    }
+
+    static void checkPipelineOrder(List<String> names, AtomicBoolean orderWarningFlag) {
+        int selfIdx = names.indexOf(ProtocolPipeline.HANDLER_NAME);
+        if (selfIdx < 0) return;
+        for (int i = 0; i < selfIdx; i++) {
+            String lower = names.get(i).toLowerCase(Locale.ROOT);
+            for (String marker : EXTERNAL_HANDLER_MARKERS) {
+                if (lower.contains(marker)) {
+                    if (orderWarningFlag.compareAndSet(false, true)) {
+                        LOG.warn("Aether protocol handler placed after external handler '{}'", names.get(i));
+                    }
+                    return;
+                }
+            }
+        }
     }
 
     public boolean hasPipelineOrderWarning() {

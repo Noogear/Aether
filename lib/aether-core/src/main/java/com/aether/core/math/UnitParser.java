@@ -26,7 +26,7 @@ public final class UnitParser {
 
     private static final Pattern INLINE_RANGE = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*~\\s*(\\d+(?:\\.\\d+)?)");
     private static final Pattern INLINE_PERCENT = Pattern.compile("(?<![\\w.])(\\d+(?:\\.\\d+)?)%");
-    private static final Pattern INLINE_TIME = Pattern.compile("(?<![\\w.])(\\d+(?:\\.\\d+)?)(ms|t|s|m|h|d)(?![\\w.])");
+    private static final Pattern INLINE_TIME = Pattern.compile("(?<![\\w.])(\\d+(?:\\.\\d+)?)(ms|t|s|m|h|d|w|week)(?![\\w.])");
     private static final Pattern KEBAB_IDENT = Pattern.compile("(?<![\\w.])([a-zA-Z_][a-zA-Z0-9_]*(?:-[a-zA-Z_][a-zA-Z0-9_]*)+)(?![\\w.])");
     private static final Pattern IDENT_PATTERN = Pattern.compile("\\b([a-zA-Z_][a-zA-Z0-9_]*)\\b");
     private static final Object2LongMap<String> UNIT_TO_MILLIS = buildUnitTable();
@@ -44,6 +44,8 @@ public final class UnitParser {
         map.put("min", 60_000L);
         map.put("h", 3_600_000L);
         map.put("d", 86_400_000L);
+        map.put("w", 604_800_000L);
+        map.put("week", 604_800_000L);
         return Object2LongMaps.unmodifiable(map);
     }
 

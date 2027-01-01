@@ -145,6 +145,11 @@ public final class CraftEngineCompatModule implements CompatModule {
         }
 
         @Override
+        public @Nullable CraftingRemainder craftingRemainder(String localId) {
+            return CraftEngineItemBridge.craftingRemainder(localId);
+        }
+
+        @Override
         public Set<String> knownItemIds() {
             return CraftEngineItemBridge.loadedItemIds();
         }

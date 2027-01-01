@@ -34,6 +34,7 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
     private final Consumer<List<T>> flusher;
     private final Consumer<Throwable> errorHandler;
 
+    private final java.util.Set<CompletableFuture<Void>> producers = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final ConcurrentLinkedQueue<T> queue = new ConcurrentLinkedQueue<>();
     private final AtomicInteger pendingCount = new AtomicInteger();
     private final AtomicBoolean drainScheduled = new AtomicBoolean(false);
@@ -101,9 +102,20 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
         return deadline == 0L || System.nanoTime() - deadline >= 0L;
     }
 
-    /** Requests an asynchronous ordered drain on the virtual-thread IO executor. */
+    /** Includes work that is still preparing a write when a consumer requests a recovery barrier. */
+    public <R> CompletableFuture<R> submit(java.util.function.Supplier<R> operation) {
+        var done = new CompletableFuture<Void>();
+        producers.add(done);
+        return CompletableFuture.completedFuture(operation).thenCompose(io::supply).whenComplete((v, error) -> {
+            producers.remove(done);
+            done.complete(null);
+        }).copy();
+    }
+
+    /** Waits for already accepted producers before draining the ordered write queue. */
     public CompletableFuture<Integer> flushAsync() {
-        return io.supply(this::flushNow);
+        if (producers.isEmpty()) return io.supply(this::flushNow);
+        return CompletableFuture.allOf(producers.toArray(CompletableFuture[]::new)).thenCompose(v -> io.supply(this::flushNow));
     }
 
     /**

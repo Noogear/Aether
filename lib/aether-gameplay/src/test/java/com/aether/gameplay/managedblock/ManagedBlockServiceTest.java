@@ -2,6 +2,8 @@ package com.aether.gameplay.managedblock;
 
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.spatial.PackedPos;
+import com.aether.engine.item.ContainerPolicy;
+import com.aether.engine.item.InventoryProvider;
 import com.aether.engine.world.chunk.AetherWorldManager;
 import org.bukkit.ExplosionResult;
 import org.bukkit.GameMode;
@@ -37,8 +39,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -81,6 +85,137 @@ final class ManagedBlockServiceTest {
     }
 
     @Test
+    void customOpenKeepsExtractionIndependentAndUnpublishReservesBothHalves() {
+        var id = UUID.randomUUID();
+        var world = stubWorld(id, "world", new AtomicReference<>());
+        var player = stubPlayer(UUID.randomUUID(), world);
+        var opens = new java.util.concurrent.atomic.AtomicInteger();
+        var control = new ContainerControl(InventoryProvider.Vanilla.INSTANCE,
+                ContainerPolicy.Flow.BOTH,
+                (ContainerInteraction.Custom) (actor, block, container) -> {
+                    assertSame(player, actor);
+                    opens.incrementAndGet();
+                }, null);
+        try (var worlds = new AetherWorldManager();
+             var service = new ManagedBlockService(stubPlugin(), stubDispatch(new ArrayList<>()),
+                     worlds, null, null, ManagedBlockServiceTest::stubBlockData)) {
+            var listener = new ManagedBlockListener(service);
+            var left = com.aether.core.spatial.PackedPos.packBlock(15, 64, 0);
+            var right = com.aether.core.spatial.PackedPos.packBlock(16, 64, 0);
+            var first = service.manageContainer("test:stock", world, left, control);
+            var second = service.manageContainer("test:stock", world, right, control);
+            var group = service.publishContainers("test:stock");
+            var block = stubBlock(world, 16, 64, 0, Material.CHEST,
+                    new AtomicReference<>(stubBlockData("minecraft:chest")), true);
+            var click = new org.bukkit.event.player.PlayerInteractEvent(player, org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK,
+                    null, block, org.bukkit.block.BlockFace.UP, org.bukkit.inventory.EquipmentSlot.HAND);
+            listener.click(click);
+            assertEquals(org.bukkit.event.Event.Result.DENY, click.useInteractedBlock());
+            assertEquals(1, opens.get());
+            assertSame(ContainerPolicy.Flow.BOTH, control.automation().flow());
+            group.close();
+            first.close();
+            second.close();
+            assertEquals(ContainerPolicy.Flow.CLOSED, control.automation().flow());
+            assertFalse(service.canPlayerBreak(player, block));
+            assertThrows(IllegalStateException.class, () -> service.manageContainer("other:stock", world, left, control));
+            service.manageContainer("test:stock", world, left, control);
+            service.manageContainer("test:stock", world, right, control);
+            assertEquals(2, service.managedCount());
+        }
+    }
+
+    @Test void closedAutomationDoesNotDisableCustomOpenAndDenyDoesNotDisableExtraction() {
+        var id = UUID.randomUUID();
+        var world = stubWorld(id, "world", new AtomicReference<>());
+        var player = stubPlayer(UUID.randomUUID(), world);
+        var block = stubBlock(world, 15, 64, 0, Material.CHEST,
+                new AtomicReference<>(stubBlockData("minecraft:chest")), true);
+        var opened = new AtomicReference<ContainerControl>();
+        InventoryProvider.Custom custom = part -> {
+            throw new AssertionError("UI dispatch cannot resolve a provider");
+        };
+        var click = new ContainerControl(custom, ContainerPolicy.Flow.CLOSED,
+                (ContainerInteraction.Custom) (p, part, access) -> opened.set(access), null);
+        var deny = new ContainerControl(custom, ContainerPolicy.Flow.OUTPUT,
+                ContainerInteraction.Standard.DENY, null);
+        click.open(player, block);
+        assertSame(click, opened.getAndSet(null));
+        deny.open(player, block);
+        assertNull(opened.get());
+        assertSame(ContainerPolicy.Flow.OUTPUT, deny.automation().flow());
+        click.automation().update(ContainerPolicy.Flow.OUTPUT);
+        assertNotSame(click.automation(), deny.automation());
+        click.open(player, block);
+        assertSame(click, opened.getAndSet(null));
+        click.suspend();
+        assertTrue(click.suspended());
+        assertSame(ContainerPolicy.Flow.CLOSED, click.automation().flow());
+        click.open(player, block);
+        assertNull(opened.get());
+        assertSame(ContainerPolicy.Flow.OUTPUT, deny.automation().flow());
+    }
+
+    @Test
+    void exclusiveContainerGuardsSurviveChunkUnloadAndSeparateHeight() {
+        var id = UUID.randomUUID();
+        var world = stubWorld(id, "world", new AtomicReference<>());
+        try (var worlds = new AetherWorldManager();
+             var service = new ManagedBlockService(stubPlugin(), stubDispatch(new ArrayList<>()),
+                     worlds, null, null, ManagedBlockServiceTest::stubBlockData)) {
+            var guard = service.protectContainer("test", world, 15, 64, 1);
+            assertTrue(service.isManagedContainer(id, 15, 64, 1));
+            assertFalse(service.isManagedContainer(id, 15, 65, 1));
+            var block = stubBlock(world, 15, 64, 1, Material.CHEST,
+                    new AtomicReference<>(stubBlockData("minecraft:chest")), true);
+            var player = stubPlayer(UUID.randomUUID(), world);
+            assertFalse(service.canPlayerBreak(player, block));
+            worlds.onChunkUnload(id, 0);
+            worlds.onChunkLoad(id, 0);
+            assertTrue(service.isManagedContainer(id, 15, 64, 1));
+            guard.close();
+            assertFalse(service.isManagedContainer(id, 15, 64, 1));
+            assertTrue(service.canPlayerBreak(player, block));
+            var active = service.protectContainer("test", world, 15, 64, 1);
+            worlds.unloadWorld(id);
+            assertFalse(service.isManagedContainer(id, 15, 64, 1));
+            active.close();
+            assertEquals(0, service.managedCount());
+        }
+    }
+
+    @Test
+    void exclusiveContainersShareNoBindingWithBlocksOrStaleHandles() {
+        var id = UUID.randomUUID();
+        var world = stubWorld(id, "world", new AtomicReference<>());
+        try (var worlds = new AetherWorldManager();
+             var service = new ManagedBlockService(stubPlugin(), stubDispatch(new ArrayList<>()),
+                     worlds, null, null, ManagedBlockServiceTest::stubBlockData)) {
+            var old = service.protectContainer("a", world, 15, 64, 0);
+            service.protectContainer("b", world, 15, 65, 0);
+            service.protectContainer("a", world, 0, 0, 0);
+            service.protect("a", world, 1, 64, 0, null);
+            assertTrue(service.isProtected(id, 15, 64, 0));
+            assertFalse(service.isManagedContainer(id, 1, 64, 0));
+            assertThrows(IllegalStateException.class, () -> service.protect("b", world, 15, 64, 0, null));
+            assertThrows(IllegalStateException.class, () -> service.protectContainer("b", world, 1, 64, 0));
+            assertThrows(IllegalStateException.class, () -> service.protectContainer("b", world, 15, 64, 0));
+            assertEquals(3, service.unprotectByOwner("a"));
+            assertFalse(service.isManagedContainer(id, 0, 0, 0));
+            assertFalse(service.isProtected(id, 15, 64, 0));
+            var fresh = service.protectContainer("b", world, 15, 64, 0);
+            old.close();
+            assertTrue(service.isManagedContainer(id, 15, 64, 0));
+            fresh.close();
+            assertFalse(service.isManagedContainer(id, 15, 64, 0));
+            assertTrue(service.isManagedContainer(id, 15, 65, 0));
+            assertEquals(1, service.unprotectByOwner("b"));
+            assertEquals(0, service.managedCount());
+            assertNull(worlds.findChunkAtBlock(id, 15, 0));
+        }
+    }
+
+    @Test
     void managedBlockServiceUsesAetherChunkRetiresEmptyAndWritesWal(@TempDir Path tempDir) {
         UUID worldId = UUID.randomUUID();
         AtomicReference<BlockData> stateHolder = new AtomicReference<>(stubBlockData("minecraft:stone"));
@@ -96,7 +231,7 @@ final class ManagedBlockServiceTest {
         Block chestBlock = stubBlock(world, 12, 64, 20, Material.CHEST, new AtomicReference<>(stubBlockData("minecraft:chest")), true);
 
         List<Runnable> scheduledExpiries = new ArrayList<>();
-        ManagedBlockService.ChunkDispatch stubDispatch = stubDispatch(scheduledExpiries);
+        ChunkDispatch stubDispatch = stubDispatch(scheduledExpiries);
 
         try (AetherWorldManager worlds = new AetherWorldManager();
              ManagedBlockService service = new ManagedBlockService(
@@ -170,7 +305,7 @@ final class ManagedBlockServiceTest {
         otherRef.set(stubBlock(otherWorld, 5, 60, 5, Material.NETHERRACK, otherState, false));
         Path journalFile = tempDir.resolve("temp-blocks.bin");
         Plugin plugin = stubPlugin();
-        ManagedBlockService.ChunkDispatch stubDispatch = stubDispatch(new ArrayList<>());
+        ChunkDispatch stubDispatch = stubDispatch(new ArrayList<>());
 
         TempBlockJournal.write(journalFile, List.of(
                 new TempBlockJournal.SavedBlock(worldId, PackedPos.packBlock(10, 64, 20), "minecraft:stone"),
@@ -238,17 +373,17 @@ final class ManagedBlockServiceTest {
         long pos2 = PackedPos.packBlock(2, 64, 1);
         assertSame(ManagedBlockBucket.BreakProbe.ALLOWED, bucket.probeBreak(pos1));
 
-        ManagedBlockBucket.ManagedEntry noGuard = new ManagedBlockBucket.ManagedEntry("o1", null);
+        ManagedBlockBucket.ManagedEntry noGuard = new ManagedBlockBucket.ManagedEntry("o1", null, false);
         assertEquals(1, bucket.putManaged(pos1, noGuard));
         assertSame(ManagedBlockBucket.BreakProbe.MANAGED_DENY, bucket.probeBreak(pos1));
 
-        ManagedBlockBucket.ManagedEntry withGuard = new ManagedBlockBucket.ManagedEntry("o1", (p, b) -> true);
+        ManagedBlockBucket.ManagedEntry withGuard = new ManagedBlockBucket.ManagedEntry("o1", (p, b) -> true, false);
         assertEquals(1, bucket.putManaged(pos2, withGuard));
         ManagedBlockBucket.BreakProbe probeA = bucket.probeBreak(pos2);
         ManagedBlockBucket.BreakProbe probeB = bucket.probeBreak(pos2);
         assertSame(probeA, probeB);
 
-        ManagedBlockBucket.ManagedEntry replacement = new ManagedBlockBucket.ManagedEntry("o2", null);
+        ManagedBlockBucket.ManagedEntry replacement = new ManagedBlockBucket.ManagedEntry("o2", null, false);
         assertEquals(0, bucket.putManaged(pos1, replacement));
         assertFalse(bucket.removeManaged(pos1, noGuard));
         assertTrue(bucket.contains(pos1));
@@ -306,6 +441,7 @@ final class ManagedBlockServiceTest {
                 for (int x = 0; x < 16; x++) {
                     for (int z = 0; z < 16; z++) {
                         service.isProtected(worldId, x, 64, z);
+                        service.isManagedContainer(worldId, x, 65, z);
                     }
                 }
                 service.canPlayerBreak(player, probeBlock);
@@ -329,7 +465,8 @@ final class ManagedBlockServiceTest {
             for (int i = 0; i < 128; i++) {
                 int x = i & 15;
                 int z = (i >> 4) & 15;
-                regs.add(service.protect(owner, world, x, y, z, (p, b) -> false));
+                regs.add(writer == 0 ? service.protect(owner, world, x, y, z, (p, b) -> false)
+                        : service.protectContainer(owner, world, x, y, z));
             }
             for (int i = 0; i < 64; i++) {
                 regs.get(i).close();
@@ -342,8 +479,9 @@ final class ManagedBlockServiceTest {
         }
     }
 
-    private static ManagedBlockService.ChunkDispatch stubDispatch(List<Runnable> scheduledExpiries) {
-        return new ManagedBlockService.ChunkDispatch() {
+    private static ChunkDispatch stubDispatch(List<Runnable> scheduledExpiries) {
+        return new ChunkDispatch() {
+            @Override public boolean stopping() { return false; }
             @Override public void runAtBlock(World w, int bx, int bz, Runnable task) { task.run(); }
             @Override public ResourceScope.Registration expireAtChunk(World w, int cx, int cz, long millis, Runnable task) {
                 scheduledExpiries.add(task);
@@ -358,6 +496,7 @@ final class ManagedBlockServiceTest {
                     case "getUID" -> worldId;
                     case "getName" -> name;
                     case "getBlockAt" -> blockRef.get();
+                    case "isChunkLoaded" -> false;
                     case "equals" -> proxy == args[0];
                     case "hashCode" -> worldId.hashCode();
                     default -> throw new UnsupportedOperationException(method.getName());

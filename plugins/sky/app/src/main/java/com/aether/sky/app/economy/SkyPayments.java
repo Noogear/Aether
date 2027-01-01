@@ -14,7 +14,7 @@ import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.CurrencySpec;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.LedgerRoutingPolicy;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TxChannel;
 import com.aether.sky.api.Island;

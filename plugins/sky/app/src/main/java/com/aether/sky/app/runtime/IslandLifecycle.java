@@ -8,6 +8,7 @@ import com.aether.gameplay.economy.CurrencyId;
 import com.aether.sky.api.AuditLogService.AuditAction;
 import com.aether.sky.api.GameModeProfile.Blueprint;
 import com.aether.sky.api.Island;
+import com.aether.sky.api.IslandStorageParticipant.MutationKind;
 import com.aether.sky.api.IslandBankService.Liquidation;
 import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.api.SkyProblem;
@@ -204,7 +205,7 @@ public final class IslandLifecycle {
 
     CompletableFuture<IslandData> reset(IslandData old, @Nullable UUID actor, Starter starter,
                                          HudArbitrator.@Nullable ActionBar display, SqlSession.SqlVoidWork delivered) {
-        return mutate(old, actor, display, () -> true, pending -> activate(pending, actor, starter, Kind.RESET, delivered));
+        return mutate(old, actor, display, MutationKind.RESET, () -> true, pending -> activate(pending, actor, starter, Kind.RESET, delivered));
     }
 
     public CompletableFuture<Void> delete(Island expected, UUID actor, @Nullable Liquidation terms) {
@@ -223,7 +224,7 @@ public final class IslandLifecycle {
 
     private CompletableFuture<Void> retire(IslandData old, @Nullable UUID actor, boolean purge,
                                            @Nullable Liquidation terms, BooleanSupplier eligible) {
-        return mutate(old, actor, null, eligible, pending -> retirement.stage(pending, actor, purge, terms))
+        return mutate(old, actor, null, purge ? MutationKind.PURGE : MutationKind.DELETE, eligible, pending -> retirement.stage(pending, actor, purge, terms))
                 .thenCompose(retirement::finish);
     }
 
@@ -237,7 +238,7 @@ public final class IslandLifecycle {
 
     CompletableFuture<IslandData> restore(IslandData old, String name, @Nullable UUID actor, HudArbitrator.@Nullable ActionBar display) {
         return sky.snapshots.prepare(old.view(), name)
-                .thenCompose(plan -> mutate(old, actor, display, () -> true, pending -> finishRestore(pending, plan, actor, true)))
+                .thenCompose(plan -> mutate(old, actor, display, MutationKind.ROLLBACK, () -> true, pending -> finishRestore(pending, plan, actor, true, false)))
                 .thenApply(saved -> {
                     sky.audit().recordCustom(saved.id(), actor, saved.owner(), Key.key("sky", "snapshot_restore"), name);
                     return saved;
@@ -267,14 +268,15 @@ public final class IslandLifecycle {
     }
 
     private CompletableFuture<IslandData> mutate(IslandData old, @Nullable UUID actor, HudArbitrator.@Nullable ActionBar display,
-                                                  BooleanSupplier eligible, Function<IslandData, CompletableFuture<IslandData>> commit) {
+                                                  MutationKind kind, BooleanSupplier eligible, Function<IslandData, CompletableFuture<IslandData>> commit) {
         return sky.chunks.requireFree(old.area())
                 .thenCompose(v -> sky.presence.evictInArea(old.area()))
-                .thenCompose(ignored -> sky.snapshots.capture(old))
+                .thenCompose(ignored -> sky.storageTransactions.run(old, kind, old.owner(), id -> false, staged ->
+                        sky.snapshots.capture(old)
                 .thenCompose(snapshot -> {
                     if (!eligible.getAsBoolean()) throw new SkyProblem("errors.stale");
                     if (display != null) display.show(sky.message("progress-clear"), 10_000L);
-                    IslandData pending = old.copy();
+                    IslandData pending = staged.copy();
                     pending.meta().put("rollback", snapshot);
                     pending.transition(IslandStatus.MUTATING);
                     return sky.repo.save(old, pending, actor, null);
@@ -283,7 +285,7 @@ public final class IslandLifecycle {
                     return commit.apply(pending);
                 }).exceptionallyCompose(error -> reverse(pending)
                         .exceptionallyCompose(failed -> quarantineOrKeepDeleting(pending.id(), false, failed))
-                        .thenCompose(v -> CompletableFuture.failedFuture(error))))
+                        .thenCompose(v -> CompletableFuture.failedFuture(error))))))
                 .thenCompose(result -> result.status() != IslandStatus.ACTIVE ? CompletableFuture.completedFuture(result)
                         : sky.snapshots.prune(old.id(), null).exceptionally(sky::log).thenApply(v -> result));
     }
@@ -307,11 +309,13 @@ public final class IslandLifecycle {
             if (!sky.repo.store.conflictingMembers(s, id).isEmpty()) throw new SkyProblem("errors.already");
             return old;
         }).thenCompose(old -> sky.snapshots.prepare(old.view(), old.meta().get("rollback")).thenCompose(plan -> {
-            IslandData pending = old.copy();
-            pending.transition(IslandStatus.MUTATING);
-            return sky.chunks.requireFree(old.area()).thenCompose(v -> sky.repo.save(old, pending, null, null)
-                    .exceptionallyCompose(ex -> translateMemberConflict(id, ex)))
-                    .thenCompose(saved -> restoreDeleted(saved, plan, actor));
+            return sky.storageTransactions.run(old, MutationKind.UNDELETE, old.owner(), who -> false, staged -> {
+                IslandData pending = staged.copy();
+                pending.transition(IslandStatus.MUTATING);
+                return sky.chunks.requireFree(old.area()).thenCompose(v -> sky.repo.save(old, pending, null, null)
+                        .exceptionallyCompose(ex -> translateMemberConflict(id, ex)))
+                        .thenCompose(saved -> restoreDeleted(saved, plan, actor));
+            });
         })));
     }
 
@@ -321,7 +325,7 @@ public final class IslandLifecycle {
                 .thenApply(v -> saved)
                 .exceptionallyCompose(error -> undoUndelete(saved, false, error))
                 .thenCompose(data -> CompletableFuture.completedFuture(data)
-                        .thenCompose(d -> finishRestore(d, plan, actor, true))
+                        .thenCompose(d -> finishRestore(d, plan, actor, true, false))
                         .exceptionallyCompose(error -> undoUndelete(data, true, error)));
     }
 
@@ -336,19 +340,21 @@ public final class IslandLifecycle {
             IslandData old = sky.repo.required(s, id);
             if (old.status() != IslandStatus.QUARANTINED) throw new SkyProblem("errors.recover");
             return old;
-        }).thenCompose(old -> sky.snapshots.prepare(old.view(), old.meta().get("rollback")).thenCompose(plan ->
-                sky.storage().cleaner().clearIsland(old.view())
-                        .thenCompose(v -> finishRestore(old, plan, actor, true)))));
+        }).thenCompose(old -> sky.storageTransactions.restore(old, true, () ->
+                sky.snapshots.prepare(old.view(), old.meta().get("rollback")).thenCompose(plan ->
+                        sky.storage().cleaner().clearIsland(old.view())
+                                .thenCompose(v -> finishRestore(old, plan, actor, true, true))))));
     }
 
     private CompletableFuture<IslandData> finishRestore(
-            IslandData pending, SnapshotPlan plan, @Nullable UUID actor, boolean notify
+            IslandData pending, SnapshotPlan plan, @Nullable UUID actor, boolean notify, boolean reversing
     ) {
         IslandData next = pending.copy();
         next.transition(IslandStatus.ACTIVE);
         next.meta().remove("rollback");
         sky.coopExpiry.prune(next);
-        return sky.snapshots.restore(next, plan)
+        if (reversing) next.meta().remove(com.aether.sky.app.storage.StorageTransactions.MARKER);
+        return sky.snapshots.restore(next, plan, sky.storageTransactions)
                 .thenCompose(v -> sky.repo.save(pending, next, notify ? actor : null, notify ? Kind.RESTORE : null))
                 .thenApply(saved -> {
                     if (!notify && sky.ready()) sky.presence.refresh(saved.id());
@@ -361,7 +367,7 @@ public final class IslandLifecycle {
         if (name == null) return retirement.abandon(pending);
         return sky.snapshots.prepare(pending.view(), name)
                 .thenCompose(plan -> sky.storage().cleaner().clearIsland(pending.view())
-                        .thenCompose(v -> finishRestore(pending, plan, null, false)))
+                        .thenCompose(v -> finishRestore(pending, plan, null, false, true)))
                 .thenApply(d -> null);
     }
 
@@ -391,7 +397,8 @@ public final class IslandLifecycle {
     private CompletableFuture<Void> recoverOne(UUID id) {
         return sky.db().readAsync(s -> sky.repo.required(s, id)).thenCompose(data -> {
             boolean deleting = data.status() == IslandStatus.DELETING;
-            CompletableFuture<Void> task = deleting ? retirement.recycle(data) : reverse(data);
+            CompletableFuture<Void> task = deleting ? retirement.finish(data)
+                    : sky.storageTransactions.restore(data, false, () -> reverse(data));
             return task.exceptionallyCompose(ex -> quarantineOrKeepDeleting(id, deleting, ex));
         });
     }

@@ -1,0 +1,36 @@
+id: buy_amount
+mode: dialog
+title: '<aqua><bold>${buy_amount}</bold></aqua>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  sample:
+    type: item
+    source: 'shop:sample'
+    per-page: 1
+    display: { width: 40, height: 40, show-tooltip: true }
+  details:
+    type: plain_message
+    display:
+      contents:
+        - '${amount-help}'
+        - '{form.problem}'
+      width: 320
+inputs:
+  quantity:
+    source: 'shop:amounts'
+    inputs:
+      - condition: '{arg.slider}'
+        type: number_range
+        display: { label: '${quantity_field}', start: '{arg.minimum}', end: '{arg.maximum}', step: '{arg.step}', initial: '{arg.quantity}' }
+      - type: single_option
+        display: { label: '${quantity_field}' }
+buttons:
+  submit:
+    display: { label: '<green>${quote}</green>' }
+    actions: ['open: submit_buy_amount product={arg.product} quantity={input.quantity}']
+exit-action:
+  display: { label: '<gray>${cancel}</gray>' }
+  actions: ['back']

@@ -89,6 +89,7 @@ public final class ViewActionRunner {
             Player viewer = viewState.viewer();
             Runnable run = () -> {
                 ViewNavHub hub = viewState.services().navHub();
+                long sessionEpoch = session.sessionEpoch();
                 long beforeNavEpoch = hub != null ? hub.epoch(viewer.getUniqueId()) : 0L;
                 if (hub != null) {
                     hub.runInTransition(viewer.getUniqueId(), () -> bridge.runPlayerCommand(viewer, resolved));
@@ -100,7 +101,7 @@ public final class ViewActionRunner {
                 if (openedNew) {
                     viewChanged = true;
                     openedReplacementUi = true;
-                    session.detachForTransition(true);
+                    if (session.sessionEpoch() == sessionEpoch) session.detachForTransition(true);
                 }
             };
             if (meta.inCloseEvent) {
@@ -282,6 +283,7 @@ public final class ViewActionRunner {
             Runnable prevCloser = session.captureContainerCloser();
             ViewNavHub hub = viewState.services().navHub();
             var perm = viewState.services().permissionChecker();
+            long sessionEpoch = session.sessionEpoch();
             boolean[] opened = new boolean[1];
             Runnable openCall = () -> opened[0] = catalog.open(viewer, target, layout, resolvedArgs, TextParams.EMPTY, perm);
             if (hub != null) {
@@ -292,6 +294,8 @@ public final class ViewActionRunner {
             if (opened[0]) {
                 viewChanged = true;
                 openedReplacementUi = true;
+                // 同步回调可能已经重开当前表单，旧点击不得再关闭新帧。
+                if (session.sessionEpoch() != sessionEpoch) return;
                 session.detachForTransition(open.silent());
                 if (prevCloser != null) {
                     prevCloser.run();

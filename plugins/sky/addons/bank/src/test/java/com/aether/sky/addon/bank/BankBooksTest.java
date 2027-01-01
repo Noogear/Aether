@@ -12,7 +12,7 @@ import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.LedgerRoutingPolicy.Decision;
 import com.aether.gameplay.economy.LedgerRoutingPolicy;
 import com.aether.gameplay.economy.LedgerTransfer;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TxChannel;
 import com.aether.sky.api.Island;
@@ -253,8 +253,20 @@ final class BankBooksTest {
             assertTrue(books.postings.pendingExpense(expense, island, actor, coin, 20L));
             assertThrows(IllegalArgumentException.class,
                     () -> books.postings.pendingExpense(expense, island, UUID.randomUUID(), coin, 20L));
-            books.complete(expense, new TransferResult.Committed(expense, Map.of(), false, Map.of(treasury, -20L, sink, 20L)));
-            books.flush().join();
+            var dust = CurrencyId.of("stardust");
+            var other = new TransferResult.BalanceKey(AccountId.player(actor), dust);
+            var dustSink = new TransferResult.BalanceKey(AccountId.SYSTEM_SINK, dust);
+            var recovered = restart.get();
+            assertThrows(IllegalStateException.class, () -> recovered.complete(expense, new TransferResult.Committed(
+                    expense, Map.of(), true, Map.of(treasury, -20L, sink, 21L, other, -7L, dustSink, 6L))));
+            assertThrows(IllegalStateException.class, () -> recovered.complete(expense, new TransferResult.Committed(
+                    expense, Map.of(), true, Map.of(treasury, -20L, sink, 20L, dustSink, 7L,
+                    new TransferResult.BalanceKey(AccountId.island(island), dust), -7L))));
+            var mixed = new TransferResult.Committed(expense, Map.of(), true,
+                    Map.of(treasury, -20L, sink, 20L, other, -7L, dustSink, 7L));
+            recovered.complete(expense, mixed);
+            recovered.complete(expense, mixed);
+            recovered.flush().join();
             var finalBooks = restart.get();
             finalBooks.complete(tx, receipt);
             finalBooks.refund(island, actor, tx, 70L);

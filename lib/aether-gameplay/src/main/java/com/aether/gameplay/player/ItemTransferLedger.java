@@ -22,12 +22,25 @@ public final class ItemTransferLedger {
     /** Lifecycle state of a physical item transfer ticket. */
     public enum State {
         TAKING,
+        HELD,
         EQUIPPED,
         VOID,
         READY,
+        REVOKING,
         GIVING,
         DONE,
         FROZEN;
+
+        boolean permits(State target) {
+            return switch (this) {
+                case TAKING -> target == VOID || target == READY || target == DONE || target == HELD;
+                case HELD -> target == READY;
+                case READY -> target == GIVING || target == REVOKING;
+                case REVOKING -> target == READY || target == VOID;
+                case GIVING, FROZEN -> target == READY || target == DONE;
+                case EQUIPPED, VOID, DONE -> false;
+            };
+        }
 
         static State parse(String raw) {
             return valueOf(raw);
@@ -53,7 +66,8 @@ public final class ItemTransferLedger {
         }
     }
 
-    private static final int PAGE_SIZE = 50;
+    /** Maximum number of tickets in one administrative page. */
+    public static final int PAGE_SIZE = 50;
     private static final String SELECT_COLS = """
             SELECT op_id, owner_uuid, scope_id, slot_key, item_base64, state, actor, updated_ms,
                    frozen_from, reviewer, verdict
@@ -65,6 +79,7 @@ public final class ItemTransferLedger {
     private final String table;
     private final String detailSql;
     private final String claimSql;
+    private static final String CLAIM_ORDER = "updated_ms, op_id";
     private final String listSql;
     private final String insertSql;
     private final String reviewSql;
@@ -83,9 +98,9 @@ public final class ItemTransferLedger {
         this.table = quote(dialect, rawTable);
         String select = SELECT_COLS.formatted(table);
         this.detailSql = select + " WHERE op_id=?";
-        this.claimSql = select + " WHERE owner_uuid=? AND state='READY' ORDER BY updated_ms, op_id LIMIT " + PAGE_SIZE;
+        this.claimSql = select + " WHERE owner_uuid=? AND state='READY'";
         this.listSql = select.replace("item_base64", "''")
-                + " WHERE state IN ('FROZEN','READY','TAKING','GIVING')"
+                + " WHERE state IN ('FROZEN','READY','TAKING','HELD','GIVING','REVOKING')"
                 + " ORDER BY CASE WHEN state='FROZEN' THEN 0 ELSE 1 END, updated_ms, op_id LIMIT " + PAGE_SIZE + " OFFSET ?";
         this.insertSql = "INSERT INTO " + table
                 + " (op_id, owner_uuid, scope_id, slot_key, item_base64, state, actor, updated_ms)"
@@ -97,7 +112,7 @@ public final class ItemTransferLedger {
                 + " SET state=?, actor=?, updated_ms=? WHERE op_id=? AND state=?";
         this.consumeSql = "UPDATE " + table
                 + " SET state='EQUIPPED', updated_ms=?"
-                + " WHERE op_id=? AND owner_uuid=? AND scope_id=? AND slot_key=? AND item_base64=? AND state='TAKING'";
+                + " WHERE op_id=? AND owner_uuid=? AND scope_id=? AND slot_key=? AND item_base64=? AND state=?";
         this.freezeSql = "UPDATE " + table
                 + " SET frozen_from=state, state='FROZEN', verdict=NULL"
                 + " WHERE op_id=? AND state IN ('TAKING','GIVING')";
@@ -161,40 +176,52 @@ public final class ItemTransferLedger {
 
     /** Inserts a new {@code TAKING} reservation ticket and returns its ID. */
     public CompletableFuture<UUID> reserve(UUID owner, String scope, String slot, String payload) {
-        return pool.writeAsync(session -> insert(session, owner, scope, slot, payload, State.TAKING));
+        return pool.writeAsync(session -> reserve(session, owner, scope, slot, payload));
+    }
+
+    /** 将扣取凭据与业务意图写在同一事务，消除崩溃后无法关联的在途凭据。 */
+    public UUID reserve(SqlSession session, UUID owner, String scope, String slot, String payload) {
+        return insert(session, owner, scope, slot, payload, State.TAKING);
     }
 
     /** Transitions a ticket between permitted lifecycle states or records an admin review verdict. */
     public CompletableFuture<Boolean> transition(UUID id, State from, State to, String actor) {
-        if (from == State.FROZEN && (to == State.READY || to == State.DONE)) {
-            return pool.writeAsync(session -> session.update(reviewSql, p -> p.setString(1, to.name())
+        return pool.writeAsync(session -> transition(session, id, from, to, actor));
+    }
+
+    /** 票据与业务结转共享一个比较并更新边界。撤销未领取票须由退款事务调用。 */
+    public boolean transition(SqlSession session, UUID id, State from, State to, String actor) {
+        if (!from.permits(to)) throw new IllegalArgumentException("Illegal transfer " + from + " -> " + to);
+        if (from == State.FROZEN) {
+            return session.update(reviewSql, p -> p.setString(1, to.name())
                     .setString(2, actor).setString(3, to.name())
-                    .setLong(4, System.currentTimeMillis()).setString(5, id.toString())) == 1);
+                    .setLong(4, System.currentTimeMillis()).setString(5, id.toString())) == 1;
         }
-        boolean settled = to == State.READY || to == State.DONE;
-        boolean allowed = (from == State.TAKING && (to == State.VOID || settled))
-                || (from == State.READY && to == State.GIVING)
-                || (from == State.GIVING && settled);
-        if (!allowed) {
-            return CompletableFuture.failedFuture(new IllegalArgumentException("Illegal transfer " + from + " -> " + to));
-        }
-        return pool.writeAsync(session -> session.update(changeSql, p -> p.setString(1, to.name())
+        return session.update(changeSql, p -> p.setString(1, to.name())
                 .setString(2, actor).setLong(3, System.currentTimeMillis())
-                .setString(4, id.toString()).setString(5, from.name())) == 1);
+                .setString(4, id.toString()).setString(5, from.name())) == 1;
     }
 
     /** Queries up to 50 {@code READY} return entitlements for {@code owner}. */
     public CompletableFuture<List<Ticket>> readyForOwner(UUID owner) {
+        return pool.readAsync(s -> queryReady(s, owner));
+    }
+
+    /** Page and exact number of ready tickets in the same owner snapshot. */
+    public CompletableFuture<DatabasePool.Page<Ticket>> readyForOwner(UUID owner, long offset, int limit) {
         Objects.requireNonNull(owner, "owner");
-        return pool.readAsync(session -> tickets(session, owner, null, 0L));
+        if (limit > 55) throw new IllegalArgumentException("Invalid ticket window");
+        return pool.readPage(claimSql, CLAIM_ORDER, offset, limit, p -> {
+            p.setString(1, owner.toString());
+            return 2;
+        }, ItemTransferLedger::readTicket);
     }
 
     /** Queries a specific ticket by {@code operation}, or {@code null} if absent. */
     public CompletableFuture<@Nullable Ticket> findById(UUID operation) {
         Objects.requireNonNull(operation, "operation");
         return pool.readAsync(session -> {
-            List<Ticket> rows = tickets(session, null, operation, 0L);
-            return rows.isEmpty() ? null : rows.getFirst();
+            return session.queryOne(detailSql, p -> p.setString(1, operation.toString()), ItemTransferLedger::readTicket);
         });
     }
 
@@ -203,16 +230,31 @@ public final class ItemTransferLedger {
         if (page < 1) {
             throw new IllegalArgumentException("Invalid page: " + page);
         }
-        return pool.readAsync(session -> tickets(session, null, null, (page - 1L) * PAGE_SIZE));
+        return pool.readAsync(session -> session.queryList(listSql, p -> p.setLong(1, (page - 1L) * PAGE_SIZE), ItemTransferLedger::readTicket));
     }
 
     /** Consumes a {@code TAKING} reservation inside an active write transaction, throwing if missing or mismatched. */
     public void consumeWithdrawal(
             SqlSession session, UUID id, UUID owner, String scope, String slot, String payload
     ) {
+        consume(session, id, owner, scope, slot, payload, State.TAKING);
+    }
+
+    /** 原子接管已从暂存槽取出的物品。调用方应在同一事务持久化目标业务意图。 */
+    public void consumeHeld(SqlSession session, UUID id, UUID owner, String scope, String slot, String payload) {
+        consume(session, id, owner, scope, slot, payload, State.HELD);
+    }
+
+    /** 仅在启动恢复期调用。已取出且未转入任何业务的实物归还原持有人。 */
+    public void returnHeldOnStartup() {
+        pool.writeTransactionVoid(s -> s.update("UPDATE " + table + " SET state='READY',updated_ms=? WHERE state='HELD'",
+                p -> p.setLong(1, System.currentTimeMillis())));
+    }
+
+    private void consume(SqlSession session, UUID id, UUID owner, String scope, String slot, String payload, State state) {
         int updated = session.update(consumeSql, p -> p.setLong(1, System.currentTimeMillis())
                 .setString(2, id.toString()).setString(3, owner.toString())
-                .setString(4, scope).setString(5, slot).setString(6, payload));
+                .setString(4, scope).setString(5, slot).setString(6, payload).setString(7, state.name()));
         if (updated != 1) {
             throw new IllegalStateException("Missing or consumed withdrawal");
         }
@@ -225,13 +267,18 @@ public final class ItemTransferLedger {
 
     /** Reads up to 50 {@code READY} return entitlements for {@code owner} inside an active transaction. */
     public List<Ticket> queryReady(SqlSession session, UUID owner) {
-        return tickets(session, owner, null, 0L);
+        return session.queryList(claimSql + " ORDER BY " + CLAIM_ORDER + " LIMIT " + PAGE_SIZE, p -> p.setString(1, owner.toString()),
+                ItemTransferLedger::readTicket);
+    }
+
+    /** 在当前业务事务中冻结一张实物状态不明确的票据。 */
+    public boolean freeze(SqlSession session, UUID id) {
+        return session.update(freezeSql, p -> p.setString(1, id.toString())) == 1;
     }
 
     /** Freezes {@code id} when {@code work} fails, always propagating the original failure with any freeze error suppressed. */
     public <T> CompletableFuture<T> guard(UUID id, CompletableFuture<T> work) {
-        return work.exceptionallyCompose(error -> pool.writeAsync(session ->
-                        session.update(freezeSql, p -> p.setString(1, id.toString())))
+        return work.exceptionallyCompose(error -> pool.writeAsync(session -> freeze(session, id))
                 .handle((ignored, freezeError) -> {
                     if (freezeError != null) {
                         error.addSuppressed(freezeError);
@@ -269,19 +316,6 @@ public final class ItemTransferLedger {
                 .setString(6, state.name()).setString(7, owner.toString())
                 .setLong(8, System.currentTimeMillis()));
         return id;
-    }
-
-    private List<Ticket> tickets(SqlSession session, @Nullable UUID owner, @Nullable UUID operation, long offset) {
-        String statement = operation != null ? detailSql : owner != null ? claimSql : listSql;
-        return session.queryList(statement, p -> {
-            if (operation != null) {
-                p.setString(1, operation.toString());
-            } else if (owner != null) {
-                p.setString(1, owner.toString());
-            } else {
-                p.setLong(1, offset);
-            }
-        }, ItemTransferLedger::readTicket);
     }
 
     private static Ticket readTicket(SqlRow row) {

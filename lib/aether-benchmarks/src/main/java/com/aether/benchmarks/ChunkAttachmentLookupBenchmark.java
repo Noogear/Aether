@@ -79,6 +79,7 @@ public class ChunkAttachmentLookupBenchmark {
         AetherScheduler scheduler = new AetherScheduler(plugin, resScope);
         ManagedBlockService service = new ManagedBlockService(plugin, scheduler, mgr, null, null);
         service.protect("bench", worldStub, BLOCK_X, BLOCK_Y, BLOCK_Z, null);
+        service.protectContainer("container", worldStub, BLOCK_X, BLOCK_Y + 1, BLOCK_Z);
 
         this.manager = mgr;
         this.chunk = target;
@@ -109,6 +110,12 @@ public class ChunkAttachmentLookupBenchmark {
     public @Nullable String worldFindAndGetSlot() {
         AetherChunk found = manager.findChunk(WORLD_ID, CHUNK_KEY);
         return found != null ? found.get(key) : null;
+    }
+
+    @Benchmark
+    public boolean managedContainerPair() {
+        return managedBlocks.isManagedContainer(WORLD_ID, BLOCK_X, BLOCK_Y, BLOCK_Z)
+                || managedBlocks.isManagedContainer(WORLD_ID, BLOCK_X, BLOCK_Y + 1, BLOCK_Z);
     }
 
     @Benchmark

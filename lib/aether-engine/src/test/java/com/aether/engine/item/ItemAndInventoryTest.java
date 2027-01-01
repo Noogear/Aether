@@ -56,6 +56,19 @@ final class ItemAndInventoryTest {
     }
 
     @Test
+    void chestProtectionChecksTheExactPartnerOnly() {
+        var state = net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.ChestBlock.FACING, net.minecraft.core.Direction.NORTH);
+        var property = net.minecraft.world.level.block.ChestBlock.TYPE;
+        assertNull(InventoryOps.partnerFace(state));
+        assertNull(InventoryOps.partnerFace(net.minecraft.world.level.block.Blocks.BARREL.defaultBlockState()));
+        assertEquals(org.bukkit.block.BlockFace.EAST, InventoryOps.partnerFace(
+                state.setValue(property, net.minecraft.world.level.block.state.properties.ChestType.LEFT)));
+        assertEquals(org.bukkit.block.BlockFace.WEST, InventoryOps.partnerFace(
+                state.setValue(property, net.minecraft.world.level.block.state.properties.ChestType.RIGHT)));
+    }
+
+    @Test
     void itemSignatureUsesCountIndependentMojangComponentIdentity() {
         var diamond1 = new net.minecraft.world.item.ItemStack(Holder.direct(Items.DIAMOND), 1, DataComponentPatch.EMPTY);
         var diamond64 = new net.minecraft.world.item.ItemStack(Holder.direct(Items.DIAMOND), 64, DataComponentPatch.EMPTY);
@@ -85,11 +98,35 @@ final class ItemAndInventoryTest {
     }
 
     @Test
+    void wholeOrderCapturesAffectedSlotsAndNeverPartiallyCommits() {
+        var chest = fakeInventory(Inventory.class, 54, 64);
+        var sample = new FakeStack(Material.DIAMOND, 1, 64, "plain");
+        chest.setItem(28, new FakeStack(Material.DIAMOND, 62, 64, "plain"));
+        var add = java.util.Objects.requireNonNull(InventoryPlan.exact(chest, sample, 5));
+        assertEquals(5, add.delta());
+        assertEquals(java.util.List.of(new InventoryPlan.Slot(28, 62, 64), new InventoryPlan.Slot(0, 0, 3)), add.slots());
+        chest.setItem(0, new FakeStack(Material.DIAMOND, 3, 64, "named"));
+        assertFalse(add.apply(chest, sample));
+        assertEquals(62, chest.getItem(28).getAmount());
+        chest.setItem(0, null);
+        assertTrue(add.apply(chest, sample));
+        assertEquals(67, InventoryOps.countSimilar(chest, sample));
+        assertTrue(InventoryPlan.exact(chest, sample, -68) == null);
+        var take = java.util.Objects.requireNonNull(InventoryPlan.exact(chest, sample, -8));
+        assertEquals(-8, take.delta());
+        assertTrue(take.apply(chest, sample));
+        assertFalse(take.apply(chest, sample));
+        assertEquals(59, InventoryOps.countSimilar(chest, sample));
+    }
+
+    @Test
     void inventoryOpsHandlesMergingOverflowExtractionAndPlayerStorageBounds() {
         Inventory chest = fakeInventory(Inventory.class, 3, 64);
         ItemStack diamond = new FakeStack(Material.DIAMOND, 1, 64, "plain");
         ItemStack pearl = new FakeStack(Material.ENDER_PEARL, 1, 16, "pearl");
 
+        assertEquals(InventoryOps.ContainerKind.VIRTUAL_OR_UNKNOWN,
+                InventoryOps.forEachBlockPosition(chest, (w, x, y, z) -> org.junit.jupiter.api.Assertions.fail()));
         assertEquals(192, InventoryOps.availableSpace(chest, diamond));
         assertEquals(48, InventoryOps.availableSpace(chest, pearl));
 

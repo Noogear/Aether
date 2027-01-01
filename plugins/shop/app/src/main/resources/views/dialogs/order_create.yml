@@ -1,0 +1,51 @@
+id: order_create
+mode: dialog
+title: '<aqua><bold>${order_create}</bold></aqua>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  sample:
+    type: item
+    source: 'shop:sample'
+    per-page: 1
+    display: { width: 40, height: 40, show-tooltip: true }
+  details:
+    type: plain_message
+    display:
+      contents:
+        - '${order-help}'
+        - '${money-help}'
+        - '{form.problem}'
+      width: 320
+  fixed:
+    body:
+      - condition: '!{arg.multi}'
+        type: plain_message
+        display: { contents: ['${only-currency}'] }
+inputs:
+  currency:
+    source: 'shop:currencies'
+    inputs:
+      - condition: '{arg.multi}'
+        type: single_option
+        display: { label: '${currency}' }
+  price:
+    type: text
+    display:
+      label: '${unit}'
+      max-length: 24
+  quantity:
+    type: text
+    display:
+      label: '${quantity_field}'
+      max-length: 7
+      initial: '1'
+buttons:
+  submit:
+    display: { label: '<green>${proceed}</green>' }
+    actions: ['open: submit_order_create currency={input.currency} fixed={arg.fixed} held={arg.held} price={input.price} quantity={input.quantity}']
+exit-action:
+  display: { label: '<gray>${cancel}</gray>' }
+  actions: ['back']

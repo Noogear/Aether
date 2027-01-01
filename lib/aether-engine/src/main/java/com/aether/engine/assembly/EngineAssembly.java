@@ -89,6 +89,7 @@ public final class EngineAssembly {
         ProtocolPipeline pipeline = ctx.scope().own(new ProtocolPipeline(loops, sessions));
         pipeline.installChannelListener();
         ctx.register(ProtocolPipeline.class, pipeline);
+        ctx.register(com.aether.engine.protocol.ItemPacketOverlayService.class, pipeline.itemOverlays());
         return pipeline;
     }
 

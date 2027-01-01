@@ -108,16 +108,19 @@ public final class BankPlugin extends AetherPlugin {
             var service = hub.rootContainer().registerScoped(IslandBankService.class, created, scope);
             var ready = sky.onReady(() -> loaded.postings.recover(loaded, ledger, null).whenComplete((v, failure) -> {
                 if (failure != null) {
+                    created.recovery.completeExceptionally(failure);
                     getSLF4JLogger().error("Bank recovery failed, treasury remains closed", failure);
                 } else if (AetherServiceHub.find(IslandBankService.class) == created) {
                     created.ready = true;
                     bank = created;
+                    created.recovery.complete(null);
                     refreshAccounts();
                 }
             }));
             return () -> {
                 ready.close();
                 created.ready = false;
+                created.recovery.cancel(false);
                 bank = null;
                 routing.close();
                 service.close();

@@ -37,6 +37,7 @@ import com.aether.sky.addon.oneblock.stage.OneBlockConfig.Settings;
 import com.aether.sky.api.GameModeProfile;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents;
+import com.aether.sky.api.IslandProgression;
 import com.aether.sky.api.SkyService;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
@@ -54,7 +55,7 @@ import java.util.concurrent.CompletableFuture;
  * Standalone per-player packet-masked OneBlock game mode profile for AetherSky, backed by
  * {@link VirtualBlockService} for same-thread mining settlement and dual-mode treasure barrels.
  */
-public final class OneBlockPlugin extends AetherPlugin implements GameModeProfile {
+public final class OneBlockPlugin extends AetherPlugin implements GameModeProfile, IslandProgression {
 
     private final OneBlockStarter starter = new OneBlockStarter();
     private SkyService sky;
@@ -84,7 +85,7 @@ public final class OneBlockPlugin extends AetherPlugin implements GameModeProfil
                 () -> settingsHandle.get().preset(), this::onPackChanged);
         sky.registerReloadable(ctx, packs);
         templateLoads = new KeyedCoalescer.Loads<>(io(BackgroundIoExecutor.IoDomain.DISK));
-        sky.worldPermission(OneBlockEngine.PERM_MINE, "break");
+        sky.worldPermission(OneBlockEngine.PERM_MINE, "build");
         var scope = ctx.scope();
         scope.own(sky.bind(this));
         engine = assembleEngine();
@@ -279,6 +280,16 @@ public final class OneBlockPlugin extends AetherPlugin implements GameModeProfil
         if (run == null) return null;
         var session = get(SessionRegistry.class).find(playerId);
         return session == null ? null : engine.forWorld(run, session.clientWorldId());
+    }
+
+    @Override public IslandProgression.State progress(UUID player, UUID island, UUID world) {
+        var store = progressStore;
+        if (store == null || !sky.ready()) return new NotReady("Progress storage is loading");
+        if (!sky.members(island).contains(player)) return NotApplicable.INSTANCE;
+        var run = store.find(island, player);
+        if (run == null) return new NotReady("Player run is loading");
+        var live = engine.forWorld(run, world);
+        return live == null ? NotApplicable.INSTANCE : new Resolved(live.stage());
     }
 
     private long currentMined(UUID playerId) {

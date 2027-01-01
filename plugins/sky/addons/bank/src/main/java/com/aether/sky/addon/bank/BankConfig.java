@@ -2,7 +2,7 @@ package com.aether.sky.addon.bank;
 
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlLoader;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import com.aether.sky.api.SkyService;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMaps;
@@ -15,6 +15,16 @@ record BankConfig(long capacity, long vipBonus, long notifyAbove, Object2LongMap
                   int machineTaxPpm, int tenantRentPpm, BankConfig.Interest interest, Upkeep upkeep, Policy policy) {
     BankConfig {
         if (vipBonus > Long.MAX_VALUE - capacity) throw new IllegalArgumentException("Treasury capacity overflow");
+    }
+
+    long personalIncome(com.aether.gameplay.economy.LedgerRoutingPolicy.RoutingRequest request,
+                        com.aether.sky.api.Island island, SkyService sky) {
+        int rate = switch (request.context().channel()) {
+            case MINION, CHEST_SELL -> machineTaxPpm();
+            case SHOP -> island.sameIsland(sky.member(request.ownerId())) ? 0 : tenantRentPpm();
+            case ADMIN, PAY, AUCTION, QUEST, ISLAND_BANK, VAULT, SYSTEM, BLACK_MARKET, PLAYER_SHOP, BUY_ORDER, REFUND -> 0;
+        };
+        return request.amountMinor() - MoneyMath128.multiplyPpm(request.amountMinor(), rate, MoneyMath128.Rounding.FLOOR);
     }
 
     static final int MANAGER_TIER_PRIORITY = 500;

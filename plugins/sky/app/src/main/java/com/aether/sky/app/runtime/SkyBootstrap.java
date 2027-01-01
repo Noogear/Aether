@@ -263,7 +263,7 @@ final class SkyBootstrap {
                         sky.flags.persist(tables, s);
                         sky.lifecycle.retirement.bind(s, tables);
                         var repo = new IslandRepository(sky.plugin.io(BackgroundIoExecutor.IoDomain.DATABASE),
-                                sky.plugin.getSLF4JLogger(), sky::changed, store, storage, sky.flags);
+                                sky.plugin.getSLF4JLogger(), sky::changed, store, storage, sky.flags, sky.storageTransactions);
                         repo.start(s);
                         if (spawn.enabled() && repo.directory.all().stream().anyMatch(i -> spawn.overlaps(i.area()))) {
                             throw new IllegalArgumentException("Spawn region overlaps an existing island");

@@ -4,7 +4,7 @@ import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.LedgerTransfer;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import com.aether.gameplay.economy.TxChannel;
 import com.aether.gameplay.economy.TransferResult;
 
@@ -15,17 +15,11 @@ import java.util.concurrent.CompletableFuture;
 
 /** Island treasury queries and atomic visitor fee settlement in minor currency units. */
 @ThreadSafe
-public interface IslandBankService {
-    /** Returns the currency used by the island treasury. */
-    CurrencyId currency();
+public interface IslandBankService extends com.aether.gameplay.economy.LedgerRoutingPolicy.ExpenseSettlement {
     /** Reads the treasury balance without blocking the caller on a cold account. */
     CompletableFuture<Long> balanceAsync(UUID island);
     /** Returns the maximum single expense minor amount {@code actor} can currently spend from {@code island}'s treasury. */
     CompletableFuture<Long> spendableAsync(UUID island, UUID actor);
-    /** Persists a routed expense against its original durable transaction. */
-    CompletableFuture<Integer> confirmExpense(TransferResult.Committed paid);
-    /** Returns only the allowance consumed by this original charge. */
-    CompletableFuture<Integer> expenseRefunded(UUID chargeId, UUID island, UUID actor, long amount);
     /** Immutable deletion terms retained through a restart, including the originally authorized destination. */
     record Liquidation(CurrencyId currency, long amount, boolean refundOwner) {
         public Liquidation {

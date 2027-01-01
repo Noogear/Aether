@@ -1,5 +1,7 @@
 package com.aether.gameplay.economy;
 
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -37,25 +39,37 @@ public sealed interface TransferResult permits TransferResult.Committed, Transfe
             deltas = Map.copyOf(Objects.requireNonNull(deltas, "deltas"));
         }
 
-        /** Reverses the original player and treasury debits against the expense sink. */
+        /** A single-currency expense must not accidentally reverse other currencies. */
         public List<LedgerTransfer.Leg> refundLegs(CurrencyId currency, long maxBalance) {
-            var sink = new BalanceKey(AccountId.SYSTEM_SINK, currency);
-            long amount = deltas.getOrDefault(sink, 0L);
-            if (amount <= 0L) throw new IllegalStateException("Not an expense " + txId);
+            return reverse(id -> {
+                if (!currency.equals(id)) throw new IllegalStateException("Unexpected currency for " + txId);
+                return maxBalance;
+            });
+        }
+
+        /** 校验各币种独立守恒后逐腿冲回原付款人，不经过收入路由。 */
+        public List<LedgerTransfer.Leg> refundAllLegs(CurrencyRegistry currencies) {
+            return reverse(id -> currencies.require(id).rules().maxBalanceMinor());
+        }
+
+        private List<LedgerTransfer.Leg> reverse(java.util.function.ToLongFunction<CurrencyId> limits) {
             var legs = new ArrayList<LedgerTransfer.Leg>(deltas.size());
-            long remaining = amount;
+            var remaining = new Object2LongOpenHashMap<CurrencyId>();
+            if (deltas.isEmpty()) throw new IllegalStateException("Empty expense " + txId);
             for (var entry : deltas.entrySet()) {
                 var key = entry.getKey();
-                if (key.equals(sink)) continue;
                 long delta = entry.getValue();
-                if (key.account().isSystem() || !currency.equals(key.currency()) || delta >= 0L || delta < -remaining) {
+                boolean sink = AccountId.SYSTEM_SINK.equals(key.account());
+                if (sink ? delta <= 0 : key.account().isSystem() || delta >= 0) {
                     throw new IllegalStateException("Unexpected expense posting " + key + " for " + txId);
                 }
-                remaining += delta;
-                legs.add(new LedgerTransfer.Leg(key.account(), currency, -delta, true, maxBalance));
+                long limit = sink ? Long.MAX_VALUE : limits.applyAsLong(key.currency());
+                remaining.put(key.currency(), Math.addExact(remaining.getLong(key.currency()), delta));
+                legs.add(new LedgerTransfer.Leg(key.account(), key.currency(), Math.negateExact(delta), !sink, limit));
             }
-            if (remaining != 0L) throw new IllegalStateException("Unbalanced expense " + txId);
-            legs.add(new LedgerTransfer.Leg(sink.account(), currency, -amount, false, Long.MAX_VALUE));
+            for (long sum : remaining.values()) {
+                if (sum != 0) throw new IllegalStateException("Unbalanced expense " + txId);
+            }
             return List.copyOf(legs);
         }
     }

@@ -45,12 +45,9 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -63,10 +60,6 @@ import java.util.function.Consumer;
 @NettyThreadSafe
 final class ProtocolDuplexHandler extends ChannelDuplexHandler {
 
-    private static final Logger LOG = LoggerFactory.getLogger(ProtocolPipeline.class);
-    private static final String[] EXTERNAL_HANDLER_MARKERS = {
-            "packetevents", "pe_encoder", "pe_decoder", "viaversion", "protocol_lib"
-    };
 
     record Shared(
             SessionInternalAccess sessions,
@@ -74,7 +67,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             ConcurrentChainedInt2ObjectHashTable<Consumer<VirtualInteraction>> routes,
             ExternalMountRegistry externalMounts,
             AtomicReference<@Nullable VirtualBlockAccess> virtualBlocks,
-            AtomicBoolean orderWarningFlag
+            AtomicBoolean orderWarningFlag, ItemPacketOverlayService overlays
     ) {}
 
     private final SessionInternalAccess sessions;
@@ -83,6 +76,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
     private final ExternalMountRegistry externalMounts;
     private final AtomicReference<@Nullable VirtualBlockAccess> virtualBlocks;
     private final AtomicBoolean orderWarningFlag;
+    private final ItemPacketOverlayService overlays;
     private final @Nullable Connection connection;
     private final ContainerClickRing clickRing = new ContainerClickRing();
     private final IngressPoseState pose = new IngressPoseState();
@@ -94,6 +88,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
     private volatile @Nullable UUID lastWorldId;
 
     ProtocolDuplexHandler(Shared shared, @Nullable Connection connection) {
+        overlays = shared.overlays();
         this.sessions = shared.sessions();
         this.loops = shared.loops();
         this.routes = shared.routes();
@@ -125,7 +120,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) {
         ctx.channel().attr(ContainerClickRing.CHANNEL_KEY).set(clickRing);
-        checkPipelineOrder(ctx);
+        ProtocolPipeline.checkPipelineOrder(ctx.pipeline().names(), orderWarningFlag);
     }
 
     @Override
@@ -135,6 +130,10 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (msg instanceof net.minecraft.network.protocol.game.ServerboundSetCreativeModeSlotPacket creative) {
+            super.channelRead(ctx, ItemPacketOverlayService.clean(creative));
+            return;
+        }
         int tag = PacketTags.tagOf(msg.getClass());
         if (tag == PacketTags.NONE || tag >= PacketTags.OUT_BUNDLE) {
             super.channelRead(ctx, msg);
@@ -155,6 +154,8 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
         int tag = PacketTags.tagOf(msg.getClass());
         if (tag < PacketTags.OUT_BUNDLE) {
+            var viewer = cachedPlayerId;
+            if (viewer != null && overlays.subscribed()) msg = overlays.outbound(viewer, lastWorldId, LocalePacketEncoder.localeOf(ctx.channel()), msg);
             super.write(ctx, msg, promise);
             return;
         }
@@ -269,6 +270,8 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         if (vb != null && vb.hasAnchors()) {
             out = vb.rewriteBundle(lastWorldId, resolvePlayerId(), cachedPlayer, out);
         }
+        var viewer = cachedPlayerId;
+        if (viewer != null && overlays.subscribed()) out = overlays.bundle(viewer, lastWorldId, LocalePacketEncoder.localeOf(ctx.channel()), out);
         super.write(ctx, out, promise);
         if (!afterOut.isEmpty()) {
             try {
@@ -411,22 +414,6 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         return null;
     }
 
-    private void checkPipelineOrder(ChannelHandlerContext ctx) {
-        List<String> names = ctx.pipeline().names();
-        int selfIdx = names.indexOf(ProtocolPipeline.HANDLER_NAME);
-        if (selfIdx < 0) return;
-        for (int i = 0; i < selfIdx; i++) {
-            String lower = names.get(i).toLowerCase(Locale.ROOT);
-            for (String marker : EXTERNAL_HANDLER_MARKERS) {
-                if (lower.contains(marker)) {
-                    if (orderWarningFlag.compareAndSet(false, true)) {
-                        LOG.warn("Aether protocol handler placed after external handler '{}'", names.get(i));
-                    }
-                    return;
-                }
-            }
-        }
-    }
 
     private @Nullable UUID resolvePlayerId() {
         UUID id = cachedPlayerId;

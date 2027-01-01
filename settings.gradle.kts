@@ -32,6 +32,12 @@ include(
 // =========================================================================
 include(
     ":plugins:economy:app",
+    ":plugins:shop:api",
+    ":plugins:shop:domain",
+    ":plugins:shop:app",
+    ":plugins:shop:addons:auction",
+    ":plugins:shop:addons:buyorders",
+    ":plugins:shop:addons:playershop",
     ":plugins:pets:api",
     ":plugins:pets:app",
     ":plugins:sky:api",

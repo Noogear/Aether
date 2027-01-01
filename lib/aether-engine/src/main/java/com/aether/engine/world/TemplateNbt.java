@@ -249,6 +249,28 @@ final class TemplateNbt {
         });
     }
 
+    static Int2ObjectOpenHashMap<byte[]> clearInventories(ChunkTemplate t, Int2ObjectOpenHashMap<byte[]> source,
+                                                          BlockFilter filter) {
+        var result = source;
+        try {
+            for (var it = source.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
+                var entry = it.next();
+                int i = entry.getIntKey(), layer = i / t.sizeX();
+                if (!filter.matches(i % t.sizeX(), layer / t.sizeZ(), layer % t.sizeZ())) continue;
+                var tag = decode(entry.getValue());
+                if (!tag.contains("Items") && !tag.contains("LootTable")) continue;
+                tag.remove("Items");
+                tag.remove("LootTable");
+                tag.remove("LootTableSeed");
+                if (result == source) result = source.clone();
+                result.put(i, ChunkTemplateImporters.encode(tag));
+            }
+            return result;
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Invalid container data", ex);
+        }
+    }
+
     static Int2ObjectOpenHashMap<byte[]> signs(ChunkTemplate t, Int2ObjectOpenHashMap<byte[]> source,
                                                 UnaryOperator<String> rewrite) {
         var result = source;

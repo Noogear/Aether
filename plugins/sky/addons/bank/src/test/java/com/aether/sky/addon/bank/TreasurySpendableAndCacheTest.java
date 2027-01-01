@@ -13,7 +13,7 @@ import com.aether.gameplay.economy.EconomyReportService.IslandBalance;
 import com.aether.gameplay.economy.LedgerRoutingPolicy.Decision;
 import com.aether.gameplay.economy.LedgerRoutingPolicy;
 import com.aether.gameplay.economy.LedgerTransfer;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TxChannel;
 import com.aether.sky.api.Island;

@@ -1,0 +1,72 @@
+# 单价以各自币种的最小单位填写。买入与卖出均从玩家视角描述。
+# 相同 pool 共用持久库存。initial-stock 仅首次创建时生效。
+stone:
+  item: STONE
+  # 可选奖励逐条声明可重放性。购买在领货后触发，出售在入账后触发。
+  # on-buy:
+  #   - {action: 'console: say {var.player} purchased {var.quantity} {var.product}', replayable: false}
+  # on-sell:
+  #   - {action: 'console: say Sale {var.operation} reward {var.reward}', replayable: false}
+  pool: stone
+  initial-stock: 4096
+  funding: ROUTED
+  buy: {coins: 100}
+  sell: {coins: 60}
+  tax-ppm: 0
+
+# 多币种一笔结算。WALLET_ONLY 仅限买方从钱包支付。卖出收入始终经过所在地的金库策略。
+amethyst:
+  item: AMETHYST_SHARD
+  pool: amethyst
+  initial-stock: 256
+  funding: WALLET_ONLY
+  buy: {coins: 500, stardust: 2}
+  sell: {coins: 200, stardust: 1}
+  tax-ppm: 0
+
+# 最后 1 件铁锭保留在池内。按自然日统计个人数量，主币阶梯按调价后、税前累计。
+iron:
+  item: IRON_INGOT
+  pool: iron
+  initial-stock: 2048
+  funding: ROUTED
+  buy: {coins: 1000}
+  sell: {coins: 450}
+  tax-ppm: 10000
+  curve:
+    type: HYPERBOLIC
+    median: 2048
+    min: 0.5
+    max: 2.0
+    # 同时配置两个正数开启虚拟库存回归。只影响价格，不会补货。
+    # shortage-half-life-ms: 43200000
+    # surplus-half-life-ms: 86400000
+  limits:
+    window: {period: daily, zone: Asia/Shanghai}
+    buy: 256
+    sell: 512
+    # 本期全服合计最多收购 8192 件，完成量以实际结算为准。
+    contract-target: 8192
+    # 可选契约溢价，单位为基点。启用时不得让回收单价超过买价。
+    # contract-bonus-bps: 500
+    # 每升一阶段个人限额增加基础值的 5%。启用后需要已就绪的岛屿进度。
+    # stage-bonus-bps: 500
+    # 同一窗口和种子的商品各占一槽，从 0 编号。false 只轮换收购契约，true 使整件商品按黑市渠道限时交易。
+    # rotation: {slot: 0, slots: 3, picks: 1, seed: 2026, black-market: false}
+    progressive:
+      currency: coins
+      tiers:
+        - {until: 45000, retain-ppm: 1000000}
+        - {retain-ppm: 500000, overflow: stardust, rate-ppm: 100000}
+
+# 配方按原子批量定价并预留相同库存。一枚石质按钮消耗一块石头。
+stone_button:
+  item: STONE_BUTTON
+  funding: ROUTED
+  tax-ppm: 0
+  recipes:
+    - id: press
+      yield: 1
+      safe-sell: true
+      inputs:
+        - {any-of: [stone], count: 1}

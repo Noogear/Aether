@@ -164,6 +164,9 @@ final class FormulaPrebakeAndBinderTest {
         assertEquals(80L, UnitParser.parseTicks("4s", 0L, false));
         assertEquals(2_400L, UnitParser.parseTicks("2m", 0L, false));
         assertEquals(500L, UnitParser.parseMillis("10t", 0L));
+        assertEquals(604_800_000L, UnitParser.parseMillis("1week", 0L));
+        assertEquals(1_296_000_000L, UnitParser.parseDuration("2w1d").toMillis());
+        assertEquals(12_096_000D, UnitParser.toTicksDouble(1, "w"));
         assertEquals("0.15 + rand(6, 9) + pet_speed", UnitParser.normalizeFormula("15% + 6~9 + pet-speed", false));
 
         BoundFormula<double[]> affine = BoundFormula.bind(

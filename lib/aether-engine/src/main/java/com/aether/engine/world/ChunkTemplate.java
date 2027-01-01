@@ -81,6 +81,14 @@ public final class ChunkTemplate {
         return new ChunkTemplate(bounds, palette, indices, blockEntities, layers);
     }
 
+
+    /** Strips inventory data for selected coordinates without altering the template or block states. */
+    public ChunkTemplate clearInventories(BlockFilter filter) {
+        if (blockEntities == null) return this;
+        var changed = TemplateNbt.clearInventories(this, blockEntities, filter);
+        return changed == blockEntities ? this : new ChunkTemplate(bounds, palette, indices, changed, content);
+    }
+
     /** Rewrites only the visible and filtered messages of regular and hanging signs. */
     public ChunkTemplate withSignText(java.util.function.UnaryOperator<String> rewrite) {
         if (blockEntities == null) return this;

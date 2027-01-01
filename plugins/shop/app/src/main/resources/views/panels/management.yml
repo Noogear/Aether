@@ -1,0 +1,59 @@
+id: management
+mode: container
+title: '<dark_aqua><bold>${brand}</bold></dark_aqua><dark_gray>${management}</dark_gray>'
+options:
+  min-click-delay: 150
+layout:
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '<HFRp#IX>'
+icons:
+  '.':
+    source: 'shop:entries'
+    display: {}
+    icons:
+      - condition: '{source.loading} && {slot.is_center}'
+        display: { material: CLOCK, name: '<yellow>${loading}</yellow>' }
+        actions: []
+      - condition: '{source.empty} && {slot.is_center}'
+        display: { material: MAP, name: '<yellow>${empty-list}</yellow>', lore: ['${empty-list-hint}'] }
+        actions: { left: ['open: hub'] }
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+        actions: []
+  '<':
+    display: { material: ARROW, name: '${previous}' }
+    actions: { left: ['page: prev'] }
+    icons:
+      - condition: '!{page.has_prev}'
+        display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+        actions: []
+  'H':
+    display: { material: COMPASS, name: '${home}' }
+    actions: { left: ['open: hub'] }
+  'F':
+    display: { material: CLOCK, name: '<aqua>${simulate}</aqua>', lore: ['${simulation-tip}'] }
+    actions: { left: ['open: simulate'] }
+  'R':
+    display: { material: REPEATER, name: '<yellow>${reload_catalog}</yellow>', lore: ['${reload-tip}'] }
+    actions: { left: ['open: reload_catalog'] }
+  'p':
+    display: { material: PAPER, name: '<white>${page}</white>', lore: ['${page-management}'] }
+  '#':
+    display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  'I':
+    display: { material: ENDER_CHEST, name: '<green>${inbox}</green>', lore: ['${inbox-tip}'] }
+    actions: { left: ['open: inbox'] }
+  'X':
+    display: { material: BARRIER, name: '${close}' }
+    actions: { left: ['close'] }
+  '>':
+    display: { material: ARROW, name: '${next}' }
+    actions: { left: ['page: next'] }
+    icons:
+      - condition: '!{page.has_next}'
+        display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+        actions: []

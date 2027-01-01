@@ -47,6 +47,11 @@ public record ReleaseUnit(String id, List<String> scopePaths) implements Compara
         return new ReleaseUnit(top, List.of(top));
     }
 
+    // 同名的 api、domain、app 若共用 group，Gradle 会将跨插件依赖当成版本冲突而静默择一。
+    String moduleGroup(String rootGroup) {
+        return equals(AETHER_LIB) ? rootGroup : rootGroup + "." + id;
+    }
+
     @Override
     public int compareTo(ReleaseUnit other) {
         if (this.id.equals(AETHER_LIB.id) && !other.id.equals(AETHER_LIB.id)) {

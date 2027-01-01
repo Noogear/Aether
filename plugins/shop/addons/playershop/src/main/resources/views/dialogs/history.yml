@@ -1,0 +1,34 @@
+id: history
+mode: dialog
+title: '<aqua><bold>${history}</bold></aqua>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+options: { primary-source: 'playershop:history' }
+body:
+  sales:
+    source: 'playershop:history'
+    per-page: 6
+    body:
+      - condition: '{source.loading}'
+        display: { contents: ['${loading}'] }
+      - condition: '{source.empty}'
+        display: { contents: ['${empty-sales}'] }
+      - condition: '{slot.has_item}'
+        type: item
+        display: { width: 24, height: 24, description: { contents: ['{history.line}'], width: 300 } }
+buttons:
+  older:
+    buttons:
+      - condition: '{page.has_prev}'
+        display: { label: '${previous}' }
+        actions: ['page: prev']
+  next:
+    buttons:
+      - condition: '{page.has_next}'
+        display: { label: '${next}' }
+        actions: ['page: next']
+exit-action:
+  display: { label: '<gray>${return}</gray>' }
+  actions: ['back']

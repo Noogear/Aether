@@ -5,10 +5,12 @@ import com.aether.core.db.SqlSession;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.EconomyLedgerService;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult.BalanceKey;
 import com.aether.gameplay.economy.TransferResult.Committed;
 import org.jspecify.annotations.Nullable;
+
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -48,13 +50,34 @@ final class BankPostings {
             if (!tx.equals(receipt.txId()) || legs.getOrDefault(new BalanceKey(AccountId.island(island), coin), 0L) != delta) {
                 throw new IllegalStateException("Mismatched island posting " + tx);
             }
-            if (kind == Kind.WEIGHTED) {
+            if (kind == Kind.EXPENSE) {
+                verifyExpense(tx, legs);
+            } else if (kind == Kind.WEIGHTED) {
                 verifyDividend(tx, legs);
             } else {
-                var other = kind == Kind.EXPENSE ? AccountId.SYSTEM_SINK : AccountId.player(actor);
+                var other = AccountId.player(actor);
                 if (legs.size() != 2 || legs.getOrDefault(new BalanceKey(other, coin), 0L) != -delta) {
                     throw new IllegalStateException("Mismatched counterparty " + tx);
                 }
+            }
+        }
+
+        // The island debit was checked above. Other currencies must come from this actor’s wallet.
+        private void verifyExpense(UUID tx, Map<BalanceKey, Long> legs) {
+            var totals = new Object2LongOpenHashMap<CurrencyId>();
+            for (var leg : legs.entrySet()) {
+                var account = leg.getKey().account();
+                var currency = leg.getKey().currency();
+                long delta = leg.getValue();
+                boolean payer = account.equals(AccountId.player(actor))
+                        || currency.equals(coin) && account.equals(AccountId.island(island));
+                if (payer ? delta >= 0 : !account.equals(AccountId.SYSTEM_SINK) || delta <= 0) {
+                    throw new IllegalStateException("Invalid expense posting " + tx);
+                }
+                totals.put(currency, Math.addExact(totals.getLong(currency), delta));
+            }
+            for (long total : totals.values()) {
+                if (total != 0) throw new IllegalStateException("Unbalanced expense " + tx);
             }
         }
 

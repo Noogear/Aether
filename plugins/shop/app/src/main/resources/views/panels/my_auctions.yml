@@ -1,0 +1,61 @@
+id: my_auctions
+mode: container
+title: '<dark_aqua><bold>${brand}</bold></dark_aqua><dark_gray>${my_auctions}</dark_gray>'
+options:
+  min-click-delay: 150
+layout:
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '<HALpSIX>'
+icons:
+  '.':
+    source: 'shop:entries'
+    display: {}
+    icons:
+      - condition: '{source.loading} && {slot.is_center}'
+        display: { material: CLOCK, name: '<yellow>${loading}</yellow>' }
+        actions: []
+      - condition: '{source.empty} && {slot.is_center}'
+        display: { material: MAP, name: '<yellow>${empty-my_auctions}</yellow>', lore: ['${empty-my_auctions-hint}'] }
+        actions: { left: ['open: auctions'] }
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+        actions: []
+  '<':
+    display: { material: ARROW, name: '${previous}' }
+    actions: { left: ['page: prev'] }
+    icons:
+      - condition: '!{page.has_prev}'
+        display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+        actions: []
+  'H':
+    display: { material: COMPASS, name: '${home}' }
+    actions: { left: ['open: hub'] }
+  'A':
+    display: { material: ITEM_FRAME, name: '<gold>${auction_create}</gold>', lore: ['${lot-tip}'], glint: true }
+    actions: { left: ['open: auction_create'] }
+  'L':
+    display: { material: GOLD_INGOT, name: '<aqua>${auctions}</aqua>' }
+    actions: { left: ['open: auctions'] }
+  'p':
+    display: { material: PAPER, name: '<white>${page}</white>', lore: ['${page-my_auctions}', '${save-section}'] }
+    actions: { left: ['open: save_favorite kind=my_auctions target={arg.query}'], right: ['open: favorites'] }
+  'I':
+    display: { material: ENDER_CHEST, name: '<green>${inbox}</green>', lore: ['${inbox-tip}'] }
+    actions: { left: ['open: inbox'] }
+  'X':
+    display: { material: BARRIER, name: '${close}' }
+    actions: { left: ['close'] }
+  '>':
+    display: { material: ARROW, name: '${next}' }
+    actions: { left: ['page: next'] }
+    icons:
+      - condition: '!{page.has_next}'
+        display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+        actions: []
+  'S':
+    display: { material: SPYGLASS, name: '<aqua>${search}</aqua>', lore: ['${search-tip}', '${reset}'] }
+    actions: { left: ['open: search scope=my_auctions query={arg.query}'], right: ['open: my_auctions'] }

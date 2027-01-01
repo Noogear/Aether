@@ -1,0 +1,73 @@
+id: quantity
+mode: container
+title: '<dark_aqua><bold>${brand}</bold></dark_aqua><dark_gray>${quantity}</dark_gray>'
+options:
+  min-click-delay: 150
+layout:
+  - 'c#######c'
+  - '#_=_=_=_#'
+  - '#---P---#'
+  - '#__._.__#'
+  - 'gH#Fp#IKg'
+icons:
+  '=':
+    source: 'shop:presets'
+    display: { name: '${preset}', lore: ['${step-go}'] }
+    actions: { left: ['set: quantity {qty.target}'] }
+    icons:
+      - condition: '!{qty.enabled}'
+        display: { material: AIR }
+        actions: []
+      - condition: '{var.quantity} == {qty.target}'
+        display: { name: '${selected}', glint: true, lore: [] }
+        actions: []
+  'P':
+    source: 'shop:sample'
+    display: {}
+  '-':
+    source: 'shop:steps'
+    display: { material: LIME_STAINED_GLASS_PANE, name: '${step-more}', lore: ['${step-go}'] }
+    actions: { left: ['set: quantity {qty.target}'] }
+    icons:
+      - condition: '!{qty.enabled}'
+        display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true, lore: [] }
+        actions: []
+      - condition: '{slot.index} == 0'
+        display: { material: RED_WOOL, name: '${step-min}', lore: ['${step-go}'] }
+      - condition: '{slot.index} == 5'
+        display: { material: LIME_WOOL, name: '${step-max}', lore: ['${step-go}'] }
+      - condition: '{slot.index} == 1 && {qty.delta} == 10'
+        display: { material: RED_STAINED_GLASS, amount: 10, name: '${step-less}', lore: ['${step-go}'] }
+      - condition: '{slot.index} == 4 && {qty.delta} == 10'
+        display: { material: LIME_STAINED_GLASS, amount: 10, name: '${step-more}', lore: ['${step-go}'] }
+      - condition: '{slot.index} < 3'
+        display: { material: RED_STAINED_GLASS_PANE, name: '${step-less}', lore: ['${step-go}'] }
+  '_':
+    display: { material: AIR }
+  '.':
+    source: 'shop:entries'
+    display: {}
+    icons:
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+        actions: []
+  'c':
+    display: { material: CYAN_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  '#':
+    display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  'g':
+    display: { material: ORANGE_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  'H':
+    display: { material: COMPASS, name: '${home}' }
+    actions: { left: ['open: hub'] }
+  'p':
+    display: { material: BOOK, name: '${selected}', lore: ['${page-quantity}', '${quantity-tip}'] }
+  'I':
+    display: { material: ENDER_CHEST, name: '<green>${inbox}</green>', lore: ['${inbox-tip}'] }
+    actions: { left: ['open: inbox'] }
+  'K':
+    display: { material: OAK_DOOR, name: '${back}' }
+    actions: { left: ['back'] }
+  'F':
+    display: { material: NETHER_STAR, name: '<gold>${favorite-product}</gold>', lore: ['${favorite-tip}'] }
+    actions: { left: ['open: save_favorite kind=product target={arg.product}'], right: ['open: favorites'] }

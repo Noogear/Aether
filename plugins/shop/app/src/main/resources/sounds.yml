@@ -1,0 +1,6 @@
+# 商店与箱子店共用。音量为 0 时静音，修改后重载商店配置。
+open:    { type: minecraft:ui.button.click, volume: 0.18, pitch: 1.20 }
+review:  { type: minecraft:item.book.page_turn, volume: 0.32, pitch: 1.10 }
+select:  { type: minecraft:ui.button.click, volume: 0.14, pitch: 1.55 }
+success: { type: minecraft:entity.experience_orb.pickup, volume: 0.30, pitch: 1.10 }
+notice:  { type: minecraft:block.note_block.bass, volume: 0.28, pitch: 0.85 }

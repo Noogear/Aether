@@ -9,7 +9,7 @@ import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.LedgerRoutingPolicy;
 import com.aether.gameplay.economy.LedgerTransfer.Leg;
 import com.aether.gameplay.economy.LedgerTransfer;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult.BalanceKey;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TxChannel;
@@ -55,6 +55,9 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     private final BackgroundIoExecutor io;
     final BankBooks books;
     volatile boolean ready;
+    final CompletableFuture<Void> recovery = new CompletableFuture<>();
+
+    @Override public CompletableFuture<Void> recovered() { return recovery.copy(); }
 
     Treasury(BackgroundIoExecutor io, SkyService sky, EconomyLedgerService ledger,
              Function<UUID, CompletableFuture<Boolean>> vipLookup, BankBooks books,
@@ -89,6 +92,19 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     public CompletableFuture<Integer> confirmExpense(TransferResult.Committed paid) {
         if (!ready) throw new SkyProblem("errors.economy");
         return books.completeAndFlush(paid.txId(), paid);
+    }
+
+    @Override
+    public com.aether.core.kernel.ResourceScope.@Nullable Registration reserveCredit(UUID tx, UUID island, CurrencyId coin) {
+        if (incomes.putIfAbsent(tx, island) != null) return null;
+        boolean granted = false;
+        try {
+            Island target = sky.island(island);
+            granted = ready && target != null && currency().equals(coin) && sky.trusted(island, target.owner());
+            return granted ? () -> incomes.remove(tx, island) : null;
+        } finally {
+            if (!granted) incomes.remove(tx, island);
+        }
     }
 
     @Override public CompletableFuture<Long> balanceAsync(UUID island) {
@@ -315,15 +331,17 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     }
 
     @Override
+    public long personalIncome(RoutingRequest request) {
+        Island island = request.islandId() == null ? null : sky.island(request.islandId());
+        if (island == null || !sky.currency().equals(request.currency())) return request.amountMinor();
+        return cfg().personalIncome(request, island, sky);
+    }
+
+    @Override
     public Decision planIncome(RoutingRequest request, EconomyLedgerService service) {
         Island island = request.islandId() == null ? null : sky.island(request.islandId());
-        if (island == null || !sky.currency().equals(request.currency())) return Decision.Direct.INSTANCE;
-        int rate = switch (request.context().channel()) {
-            case MINION, CHEST_SELL -> cfg().machineTaxPpm();
-            case SHOP -> island.sameIsland(sky.member(request.ownerId())) ? 0 : cfg().tenantRentPpm();
-            default -> 0;
-        };
-        long share = MoneyMath128.multiplyPpm(request.amountMinor(), rate, MoneyMath128.Rounding.FLOOR);
+        if (island == null) return Decision.Direct.INSTANCE;
+        long share = request.amountMinor() - personalIncome(request);
         if (share == 0L) return Decision.Direct.INSTANCE;
         long funds = balance(island.id());
         long cap = capacity(island, false);
@@ -339,19 +357,9 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
         legs.add(leg(AccountId.SYSTEM_FAUCET, -request.amountMinor()));
         if (share < request.amountMinor()) legs.add(leg(AccountId.player(request.ownerId()), request.amountMinor() - share));
         credit(legs, island, share, cap, funds);
-        return routeIncome(request, island, legs);
-    }
-
-    private Decision routeIncome(RoutingRequest request, Island island, List<Leg> legs) {
-        // Mark the short synchronous posting before inspecting the lifecycle fence.
-        UUID tx = request.context().txId();
-        if (incomes.putIfAbsent(tx, island.id()) != null) return PENDING;
-        Runnable release = () -> incomes.remove(tx, island.id());
-        if (!ready || !sky.trusted(island.id(), island.owner())) {
-            release.run();
-            return new Decision.Deny(EconomyError.STORAGE_BUSY, "Island treasury is frozen");
-        }
-        return new Decision.Allow(legs, release, release);
+        var posting = reserveCredit(request.context().txId(), island.id(), request.currency());
+        if (posting == null) return new Decision.Deny(EconomyError.STORAGE_BUSY, "Island treasury is frozen");
+        return new Decision.Allow(legs, posting::close, posting::close);
     }
 
     CompletableFuture<Void> settle(Island island, String cycle, long delta) {

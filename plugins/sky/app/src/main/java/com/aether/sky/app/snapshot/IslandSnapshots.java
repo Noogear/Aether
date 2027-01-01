@@ -151,7 +151,7 @@ public final class IslandSnapshots {
         Path folder = root.resolve(data.id().toString()).resolve(name);
         return discoverColumns(data.area(), folder).thenCompose(columns -> {
             var plan = new SnapshotPlan(columns, data.homes(), data.blueprint(),
-                    data.meta().getOrDefault("dimensions", ""), data.meta().getOrDefault("primary", "main"));
+                    data.meta().getOrDefault("dimensions", ""), data.meta().getOrDefault("primary", "main"), name);
             CompletableFuture<Void> chain = disk.run(() -> createFolder(folder));
             for (int i = 0; i < columns.size(); i += 4) {
                 int end = Math.min(columns.size(), i + 4);
@@ -228,7 +228,7 @@ public final class IslandSnapshots {
         });
     }
 
-    public CompletableFuture<Void> restore(IslandData data, SnapshotPlan plan) {
+    public CompletableFuture<Void> restore(IslandData data, SnapshotPlan plan, com.aether.sky.app.storage.StorageTransactions storage) {
         data.homes().clear();
         data.homes().putAll(plan.homes);
         data.setBlueprint(plan.blueprint);
@@ -241,13 +241,14 @@ public final class IslandSnapshots {
         for (var entry : byWorld.entrySet()) {
             World world = entry.getKey();
             List<Column> cols = entry.getValue();
-            chain = chain.thenCompose(v -> restoreWorldBatch(world, cols, entities));
+            chain = chain.thenCompose(v -> restoreWorldBatch(world, cols, entities, storage, data.id(), plan.captured));
         }
         return chain.thenCompose(v -> restoreEntities(entities));
     }
 
     private CompletableFuture<Void> restoreWorldBatch(
-            World world, List<Column> cols, Map<Column, List<SnapshotEntity>> entities
+            World world, List<Column> cols, Map<Column, List<SnapshotEntity>> entities,
+            com.aether.sky.app.storage.StorageTransactions storage, UUID island, long captured
     ) {
         return disk.supply(() -> {
             List<Map.Entry<Column, Saved>> loaded = new ArrayList<>(cols.size());
@@ -262,7 +263,10 @@ public final class IslandSnapshots {
                 Column c = item.getKey();
                 Saved saved = item.getValue();
                 if (!saved.entities().isEmpty()) entities.put(c, saved.entities());
-                saved.blocks().appendToBatch(merged, c.x(), minY, c.z(), true, sharedCache);
+                var blocks = saved.blocks().clearInventories((x, y, z) ->
+                        storage.strip(island, world.getUID(), c.x() + x, minY + y, c.z() + z, captured));
+                if (blocks != saved.blocks()) plugin.getSLF4JLogger().info("Stripped settled inventory {} {}", island, c.key());
+                blocks.appendToBatch(merged, c.x(), minY, c.z(), true, sharedCache);
                 columnBiomes.add(new WorldEditEngine.ColumnBiome(c.key(), saved.biomes()));
             }
             BlockEditBatch batch = merged.build();

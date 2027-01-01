@@ -1,0 +1,68 @@
+id: store
+mode: container
+title: '<dark_aqua><bold>${brand}</bold></dark_aqua><dark_gray>${store}</dark_gray>'
+options:
+  min-click-delay: 150
+  default-layout: customer
+layout:
+  customer:
+    - 'c#######c'
+    - '#_._._._#'
+    - '#---P---#'
+    - '#__._.__#'
+    - 'g##FZ##Xg'
+  owner:
+    - 'c#######c'
+    - '#_._._._#'
+    - '#___P___#'
+    - '#_.._.._#'
+    - 'g##MZ##Xg'
+icons:
+  'P':
+    source: 'shop:sample'
+    display: {}
+  '-':
+    source: 'shop:steps'
+    display: { material: LIME_STAINED_GLASS_PANE, name: '${step-more}', lore: ['${step-go}'] }
+    actions: { left: ['set: quantity {qty.target}'] }
+    icons:
+      - condition: '!{qty.enabled}'
+        display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true, lore: [] }
+        actions: []
+      - condition: '{slot.index} == 0'
+        display: { material: RED_WOOL, name: '${step-min}', lore: ['${step-go}'] }
+      - condition: '{slot.index} == 5'
+        display: { material: LIME_WOOL, name: '${step-max}', lore: ['${step-go}'] }
+      - condition: '{slot.index} == 1 && {qty.delta} == 10'
+        display: { material: RED_STAINED_GLASS, amount: 10, name: '${step-less}', lore: ['${step-go}'] }
+      - condition: '{slot.index} == 4 && {qty.delta} == 10'
+        display: { material: LIME_STAINED_GLASS, amount: 10, name: '${step-more}', lore: ['${step-go}'] }
+      - condition: '{slot.index} < 3'
+        display: { material: RED_STAINED_GLASS_PANE, name: '${step-less}', lore: ['${step-go}'] }
+  '_':
+    display: { material: AIR }
+  '.':
+    source: 'playershop:entries'
+    display: {}
+    icons:
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+        actions: []
+  'c':
+    display: { material: CYAN_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  '#':
+    display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  'g':
+    display: { material: ORANGE_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  'Z':
+    display: { material: CLOCK, name: '${refresh}', lore: ['${refresh-hint}'] }
+    actions: { left: ['open: back'] }
+  'X':
+    display: { material: BARRIER, name: '${close}' }
+    actions: { left: ['close'] }
+  'F':
+    display: { material: NETHER_STAR, name: '<gold>${favorite-box}</gold>', lore: ['${favorite-box-tip}'] }
+    actions: { left: ['open: favorite shop={arg.shop} version={arg.version}'] }
+  'M':
+    display: { material: WRITABLE_BOOK, name: '<aqua>${manager}</aqua>', lore: ['${manager-tip}'] }
+    actions: { left: ['open: owner_action shop={arg.shop} version={arg.version} action=manager'] }

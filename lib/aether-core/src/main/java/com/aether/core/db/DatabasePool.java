@@ -122,6 +122,27 @@ public final class DatabasePool implements AutoCloseable {
         return io.supply(() -> read(work));
     }
 
+    /** Exactly counted results from the same read snapshot, including requests past the last row. */
+    public record Page<T>(List<T> rows, int total) {}
+
+    /** Supply the unordered SELECT and its ordering separately. The binder returns the first unused parameter. */
+    public <T> CompletableFuture<Page<T>> readPage(String select, String orderBy, long offset, int limit,
+                                                   java.util.function.ToIntFunction<SqlParams> bind, SqlSession.RowMapper<T> mapper) {
+        if (offset < 0 || limit < 1) throw new IllegalArgumentException("Invalid page window");
+        return io.supply(() -> readSnapshot(session -> {
+            var rows = session.queryList(select + " ORDER BY " + orderBy + " LIMIT ? OFFSET ?", p -> {
+                int next = bind.applyAsInt(p);
+                p.setInt(next, limit).setLong(next + 1, offset);
+            }, mapper);
+            if (rows.size() < limit && (offset == 0 || !rows.isEmpty())) {
+                return new Page<>(rows, Math.toIntExact(offset + rows.size()));
+            }
+            int count = Objects.requireNonNull(session.queryOne("SELECT COUNT(*) FROM (" + select + ") AS page_rows",
+                    p -> bind.applyAsInt(p), r -> Math.toIntExact(r.getLong(1))));
+            return new Page<>(rows, count);
+        }));
+    }
+
     /** Executes pending forward migrations atomically for this pool's default namespace. */
     public int migrate(List<SchemaMigration> migrations) {
         return migrate(config.poolName(), migrations);
@@ -230,7 +251,8 @@ public final class DatabasePool implements AutoCloseable {
             hc.setConnectionInitSql("PRAGMA query_only=ON");
         } else {
             hc.addDataSourceProperty("journal_mode", "WAL");
-            hc.addDataSourceProperty("synchronous", "NORMAL");
+            // 交易库和物品库独立提交，任一写池都不能在 WAL 同步前向调用者确认成功。
+            hc.addDataSourceProperty("synchronous", "FULL");
             hc.addDataSourceProperty("transaction_mode", "IMMEDIATE");
             hc.addDataSourceProperty("cache_size", "-32768");
             hc.setConnectionInitSql("PRAGMA wal_autocheckpoint=4000");

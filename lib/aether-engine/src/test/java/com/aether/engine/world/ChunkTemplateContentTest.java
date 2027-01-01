@@ -157,6 +157,22 @@ final class ChunkTemplateContentTest {
         assertThrows(IOException.class, () -> ChunkTemplate.fromLz4Bytes(bytes));
     }
 
+    @Test void selectiveInventoryRestorePreservesNeighborAndOriginal() throws IOException {
+        var chest = new net.minecraft.nbt.CompoundTag();
+        chest.putString("id", "minecraft:chest");
+        chest.putString("LootTable", "minecraft:test");
+        chest.put("Items", new net.minecraft.nbt.ListTag());
+        var bytes = ChunkTemplateImporters.encode(chest);
+        var template = ChunkTemplate.builder(2, 3, 2, 0, 0, 0).set(1, 1, 1, "minecraft:chest")
+                .set(1, 2, 1, "minecraft:chest").setBlockEntityNbt(1, 1, 1, bytes).setBlockEntityNbt(1, 2, 1, bytes).build();
+        var cleared = template.clearInventories((x, y, z) -> x == 1 && y == 2 && z == 1);
+        assertEquals(chest, TemplateNbt.decode(template.blockEntityNbtAt(1, 2, 1)));
+        assertEquals(chest, TemplateNbt.decode(cleared.blockEntityNbtAt(1, 1, 1)));
+        var filtered = TemplateNbt.decode(cleared.blockEntityNbtAt(1, 2, 1));
+        assertEquals("minecraft:chest", filtered.getStringOr("id", ""));
+        org.junit.jupiter.api.Assertions.assertFalse(filtered.contains("Items") || filtered.contains("LootTable"));
+    }
+
     @Test void normalizedStatesRemainAddressableAfterSpongeExport() throws IOException {
         var t = ChunkTemplate.builder(2, 1, 1, 0, 0, 0)
                 .set(0, 0, 0, "minecraft:oak_log")

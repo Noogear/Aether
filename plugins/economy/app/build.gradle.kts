@@ -1,5 +1,6 @@
 plugins {
     id("com.aether.plugin")
+    `java-test-fixtures`
 }
 
 aetherPlugin {
@@ -14,6 +15,10 @@ dependencies {
     compileOnly(project(":lib:aether-engine"))
     compileOnly(project(":lib:aether-gameplay"))
 
+    testFixturesCompileOnly(project(":lib:aether-core"))
+    testFixturesCompileOnly(project(":lib:aether-gameplay"))
+    testFixturesRuntimeOnly(libs.fastutil)
+    testFixturesRuntimeOnly(libs.caffeine)
     testImplementation(testFixtures(project(":lib:aether-core")))
     testImplementation(libs.paper.api)
     testImplementation(libs.fastutil)

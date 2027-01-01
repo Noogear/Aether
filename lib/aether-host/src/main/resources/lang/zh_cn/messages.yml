@@ -26,3 +26,7 @@ economy:
     ISLAND_BANK: "岛屿银行"
     VAULT: "Vault"
     SYSTEM: "系统"
+    BLACK_MARKET: "黑市"
+    PLAYER_SHOP: "玩家商店"
+    BUY_ORDER: "求购"
+    REFUND: "退款"

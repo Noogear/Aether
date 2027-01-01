@@ -83,6 +83,8 @@ public final class SkyRuntime implements SkyService {
     public final IslandPermissions flags;
     public final SkyPayments payments;
     public final IslandSnapshots snapshots;
+    final com.aether.sky.app.storage.StorageTransactions storageTransactions = new com.aether.sky.app.storage.StorageTransactions(
+            (island, operation) -> repository().storageDecision(island, operation));
     public final SafeTeleportService teleports;
     public final BlueprintCatalog blueprints;
     public final BlueprintPlacement placement;
@@ -172,6 +174,8 @@ public final class SkyRuntime implements SkyService {
             if (active.compareAndSet(profile, null)) bootstrap.resetStarted();
         };
     }
+
+    @Override public SkyService.Storage islandStorage() { return storageTransactions; }
 
     @Override public Registration onReady(Runnable action) { return bootstrap.onReady(action); }
     @Override public Registration onIslandEnter(Consumer<UUID> listener) { return presence.onIslandEnter(listener); }

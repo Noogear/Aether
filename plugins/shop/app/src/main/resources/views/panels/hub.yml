@@ -1,0 +1,29 @@
+id: hub
+mode: container
+title: '<dark_aqua><bold>${brand}</bold></dark_aqua><dark_gray>${hub}</dark_gray>'
+options:
+  min-click-delay: 150
+layout:
+  - 'c#.....#c'
+  - '##..#..##'
+  - 'g#..#..#g'
+  - '####J##X#'
+icons:
+  '.':
+    source: 'shop:entries'
+    display: {}
+    icons:
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+        actions: []
+  'c':
+    display: { material: CYAN_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  '#':
+    display: { material: GRAY_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  'g':
+    display: { material: ORANGE_STAINED_GLASS_PANE, name: ' ', hide-tooltip: true }
+  'J':
+    display: { material: BOOK, name: '${hub-guide}', lore: ['${hub-guide-main}', '${hub-guide-more}'] }
+  'X':
+    display: { material: BARRIER, name: '${close}' }
+    actions: { left: ['close'] }

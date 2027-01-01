@@ -54,7 +54,16 @@ final class AetherCoreConfigDbTest {
             pending.completeExceptionally(new IllegalStateException("migration"));
             assertTrue(ready.isCompletedExceptionally());
             assertThrows(IllegalStateException.class, () -> registry.onPublish("sky", db -> count.incrementAndGet()));
-            assertEquals(1, count.get());
+            var late = new java.util.concurrent.CompletableFuture<Void>();
+            try (var registration = registry.attachAsync("sky", db -> {
+                assertEquals(handle, db);
+                count.incrementAndGet();
+                return late;
+            })) {
+                assertEquals(2, count.get());
+                assertTrue(registry.initialized("sky").isCompletedExceptionally());
+                late.complete(null);
+            }
         }
         var next = registry.publish("sky", handle);
         var blocked = new java.util.concurrent.CompletableFuture<Void>();
@@ -63,7 +72,7 @@ final class AetherCoreConfigDbTest {
         assertFalse(ready.isDone());
         next.close();
         assertTrue(ready.isCompletedExceptionally());
-        assertEquals(2, count.get());
+        assertEquals(3, count.get());
     }
 
     @Test
@@ -151,6 +160,7 @@ final class AetherCoreConfigDbTest {
         try (BackgroundIoExecutor io = new BackgroundIoExecutor("db-test-io", 8);
              DatabasePool pool = new DatabasePool(DatabaseConfig.sqlite(dbFile, "eco-test"), io)) {
             // Verify SQLite PRAGMAs actually took effect on both writer and reader pools
+            assertEquals(Integer.valueOf(2), pool.writeTransaction(s -> s.queryOne("PRAGMA synchronous", SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
             assertEquals("wal", pool.writeTransaction(s -> s.queryOne("PRAGMA journal_mode", SqlSession.ParamBinder.NONE, r -> r.getString(1))).toLowerCase());
             assertEquals(Integer.valueOf(1), pool.writeTransaction(s -> s.queryOne("PRAGMA foreign_keys", SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
             assertEquals(Integer.valueOf(5_000), pool.writeTransaction(s -> s.queryOne("PRAGMA busy_timeout", SqlSession.ParamBinder.NONE, r -> r.getInt(1))));

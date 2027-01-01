@@ -71,6 +71,9 @@ final class AetherVersioningTest {
 
         ReleaseUnit shop = ReleaseUnit.forProjectPath(":plugins:shop:app");
         assertEquals("shop", shop.id());
+        assertEquals("com.aether", ReleaseUnit.AETHER_LIB.moduleGroup("com.aether"));
+        assertEquals("com.aether.shop", ReleaseUnit.forProjectPath(":plugins:shop:api").moduleGroup("com.aether"));
+        assertEquals("com.aether.sky", ReleaseUnit.forProjectPath(":plugins:sky:api").moduleGroup("com.aether"));
         assertEquals(List.of("plugins/shop"), shop.scopePaths());
     }
 

@@ -56,6 +56,16 @@ public interface CustomItemProvider {
      */
     default @Nullable Component resolveSprite(String localId, @Nullable ItemStack stack) { return null; }
 
+    /** A count and canonical item ID observed from a provider's default crafting remainder. */
+    record CraftingRemainder(String item, int count) {
+        public CraftingRemainder {
+            if (item.isBlank() || count < 1) throw new IllegalArgumentException("Invalid crafting remainder");
+        }
+    }
+
+    /** Dynamic or recipe-dependent behavior requires an explicit recipe rule. */
+    default @Nullable CraftingRemainder craftingRemainder(String localId) { return null; }
+
     /** Optional enumeration of provider-local IDs (without prefix) for tab completion and diagnostics. */
     default Set<String> knownItemIds() { return Set.of(); }
 }

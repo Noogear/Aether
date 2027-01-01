@@ -1,0 +1,29 @@
+# 开启后按层发现原子可定价的无工具、无返还配方。仅开放购买，ID 为 emc.命名空间.路径。
+# 商店显式配置优先。有耐久、返还物或需要卖出的配方须显式导入。
+scan: false
+# 例如去掉空表并填写 imports: {plate: 'minecraft:stone_pressure_plate'}
+# 导入后为钱包支付商品，使用原料池库存。/ashop emc 预检，/ashop reload 发布。
+imports: {}
+
+# 按配方和物品的完整 ID 区分。未验证的耐久或自定义材料禁止自动卖出。
+# recipe-remainders:
+#   'example:press':
+#     'minecraft:iron_pickaxe': {action: DAMAGE, amount: 1, verified: true}
+#     'minecraft:water_bucket': {action: REPLACE, item: 'minecraft:bucket', count: 1, verified: true}
+#     'example:mold': {action: KEEP, verified: true}
+recipe-remainders: {}
+
+# 仅从缺失根原子建议中排除。不会自动补价，也不会忽略配方缺失的原料。
+excluded-atoms:
+  - minecraft:raw_iron
+  - minecraft:raw_gold
+  - minecraft:raw_copper
+  - minecraft:iron_ore
+  - minecraft:gold_ore
+  - minecraft:copper_ore
+  - minecraft:deepslate_iron_ore
+  - minecraft:deepslate_gold_ore
+  - minecraft:deepslate_copper_ore
+  - minecraft:raw_iron_block
+  - minecraft:raw_gold_block
+  - minecraft:raw_copper_block

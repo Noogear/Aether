@@ -46,7 +46,7 @@ final class IslandRepositoryTest {
         tables.db.writeTransactionVoid(s -> flags.persist(tables, s));
         store = new IslandStore(tables, IslandStoreTest.PROFILE);
         repo = new IslandRepository(io, LoggerFactory.getLogger(getClass()), (_, _, _, _) -> {}, store,
-                new SkyConfig.Storage(true, 128, 5, 1, 2, 3, 4, 0), flags);
+                new SkyConfig.Storage(true, 128, 5, 1, 2, 3, 4, 0), flags, new com.aether.sky.app.storage.StorageTransactions((island, op) -> repo.storageDecision(island, op)));
     }
 
     @AfterEach void close() {

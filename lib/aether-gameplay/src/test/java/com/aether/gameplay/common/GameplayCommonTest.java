@@ -2,7 +2,6 @@ package com.aether.gameplay.common;
 
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.session.SessionRegistry;
-import com.aether.gameplay.economy.MoneyMath128;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.junit.jupiter.api.Test;
@@ -16,16 +15,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class GameplayCommonTest {
-
-    @Test
-    void moneyMathSaturatingAddAndUtcEpochDayStayExact() {
-        assertEquals(Long.MAX_VALUE, MoneyMath128.saturatingAdd(Long.MAX_VALUE - 5, 10));
-        assertEquals(Long.MIN_VALUE, MoneyMath128.saturatingAdd(Long.MIN_VALUE + 5, -10));
-        assertEquals(42L, MoneyMath128.saturatingAdd(12L, 30L));
-        assertEquals(0L, MoneyMath128.utcEpochDay(0L));
-        assertEquals(1L, MoneyMath128.utcEpochDay(86_400_000L));
-        assertEquals(-1L, MoneyMath128.utcEpochDay(-1L));
-    }
 
     @Test
     void batchedPlayerNotifierMergesNumericEventsAndFlushesOnce() {

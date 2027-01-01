@@ -4,7 +4,7 @@ import com.aether.core.math.BoundFormula;
 import com.aether.core.math.CompiledFormula;
 import com.aether.core.math.FastTrig;
 import com.aether.core.math.FormulaEngine;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;

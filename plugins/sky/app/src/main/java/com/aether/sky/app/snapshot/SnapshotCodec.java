@@ -161,7 +161,7 @@ final class SnapshotCodec {
                 throw new SkyProblem("errors.snapshot-bounds");
             }
         }
-        return new SnapshotPlan(readManifestColumns(in, island, folder, worlds), locations, blueprint, dimensions, primary);
+        return new SnapshotPlan(readManifestColumns(in, island, folder, worlds), locations, blueprint, dimensions, primary, folder.getFileName().toString());
     }
 
     private static List<Column> readManifestColumns(DataInputStream in, Island island, Path folder, WorldDirectory worlds) throws IOException {

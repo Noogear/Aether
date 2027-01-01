@@ -905,4 +905,39 @@ final class DialogViewTest {
         @Override public boolean isEmpty() { return false; }
         @Override public int getAmount() { return 1; }
     }
+
+    @Test void inlineReopenRetainsNewDialogAndRejectsPreviousFrame() {
+        var player = stubPlayer("Alice", Set.of());
+        var bridge = new DialogTestBridge();
+        var hub = new ViewNavHub(SessionRegistry.forStandalone());
+        var catalog = new ViewCatalog("shop");
+        int[] invokes = {0};
+        catalog.register("submit", null, req -> {
+            invokes[0]++;
+            return hub.reopenTop(req.viewer().getUniqueId());
+        });
+        var template = DialogTemplate.parse(YamlLoader.parseString("""
+                id: amount
+                after-action: wait_for_response
+                options: { seamless: true, min-click-delay: 0 }
+                buttons:
+                  submit:
+                    display: { label: "submit" }
+                    actions: ["open: submit"]
+                """));
+        var session = DialogView.of(template).navHub(hub).catalog(catalog).menuId("shop:amount")
+                .openWithBridge(player, bridge, bridge::showDialogFrame);
+        assertNotNull(session);
+        var old = bridge.requireFrame().buttons().getFirst().serverClick();
+        assertNotNull(old);
+        old.accept(player, Map.of());
+        assertEquals(1, invokes[0]);
+        assertFalse(session.isClosed());
+        old.accept(player, Map.of());
+        assertEquals(1, invokes[0]);
+        bridge.clickButton("submit", Map.of());
+        assertEquals(2, invokes[0]);
+        assertEquals(1, hub.depth(player.getUniqueId()));
+        assertEquals(0, bridge.closeDialogCalls);
+    }
 }

@@ -13,7 +13,11 @@ public enum TxChannel {
     MINION(7),
     ISLAND_BANK(8),
     VAULT(9),
-    SYSTEM(10);
+    SYSTEM(10),
+    BLACK_MARKET(11),
+    PLAYER_SHOP(12),
+    BUY_ORDER(13),
+    REFUND(14);
 
     private static final TxChannel[] VALUES = values();
 

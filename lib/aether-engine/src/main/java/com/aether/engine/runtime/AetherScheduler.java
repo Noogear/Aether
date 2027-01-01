@@ -192,6 +192,13 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
         return dispatch((task, retired) -> Bukkit.getRegionScheduler().execute(owner, world, chunkX, chunkZ, task), supplier);
     }
 
+    /** Only for synchronous config preparation. Native work must inline during startup on a tick thread. */
+    public <T> T awaitCompilation(CompletableFuture<T> future) {
+        if (future.isDone()) return future.join();
+        if (isTickThread()) throw new IllegalStateException("Native compilation did not inline");
+        return future.orTimeout(30, TimeUnit.SECONDS).join();
+    }
+
     public <T> CompletableFuture<T> supplyGlobal(Supplier<T> supplier) {
         if (Bukkit.isGlobalTickThread()) return inline(supplier);
         return dispatch((task, retired) -> Bukkit.getGlobalRegionScheduler().execute(owner, task), supplier);

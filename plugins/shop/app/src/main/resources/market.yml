@@ -1,0 +1,9 @@
+# 仅向无额外组件的原版物品附加单件参考卖价，5 秒更新一次。
+worth-overlay: false
+# 数据包和物品库重载已自动触发。启用此项还会合并客户端配方同步通知。
+observe-recipes: false
+# 使用 24 小时 EMA 平滑参与定价的人数，关闭时使用当前在线人数。
+smooth-online: true
+# 每个玩家独立计算拍卖和求购的订单上限。期限单位为秒，仅影响新订单。
+order-cap: 10
+order-seconds: 86400

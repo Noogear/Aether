@@ -170,6 +170,13 @@ public final class ItemRegistry implements AutoCloseable {
         return provider.buildItem(customId.substring(sep + 1).strip(), viewer);
     }
 
+    public CustomItemProvider.@Nullable CraftingRemainder craftingRemainder(String customId) {
+        int sep = BlockRegistry.separator(customId);
+        if (sep < 0) return null;
+        var provider = findProvider(customId, sep);
+        return provider == null || !provider.isAvailable() ? null : provider.craftingRemainder(customId.substring(sep + 1));
+    }
+
     /** Resolves an inline icon {@link Component} from the provider owning {@code customId}, or {@code null}. */
     public @Nullable Component resolveSprite(String customId, @Nullable ItemStack stack) {
         return resolveSpriteDepth(customId, stack, 0);

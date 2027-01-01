@@ -7,7 +7,7 @@ import com.aether.gameplay.economy.CurrencySpec;
 import com.aether.gameplay.economy.EconomyError;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.LedgerTransfer;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;

@@ -2,7 +2,7 @@ package com.aether.gameplay.cooldown;
 
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.core.math.MoneyMath128;
 
 import java.time.Duration;
 import java.util.UUID;

@@ -86,9 +86,10 @@ public final class IslandRetirement {
     }
 
     CompletableFuture<Void> finish(IslandData data) {
-        if (data.status() == IslandStatus.DELETING) return recycle(data);
+        if (data.status() == IslandStatus.DELETING) return sky.storageTransactions.commit(data).thenCompose(v -> recycle(data));
         if (data.status() == IslandStatus.SOFT_DELETED) {
-            return sky.snapshots.prune(data.id(), data.meta().get("rollback")).exceptionally(sky::log);
+            return sky.storageTransactions.commit(data).thenCompose(v ->
+                    sky.snapshots.prune(data.id(), data.meta().get("rollback")).exceptionally(sky::log));
         }
         return CompletableFuture.completedFuture(data).thenCompose(pending -> {
             var decision = Decision.read(pending);
@@ -103,9 +104,20 @@ public final class IslandRetirement {
     }
 
     CompletableFuture<Void> discard(IslandData old, @Nullable UUID actor) {
-        if (old.status() == IslandStatus.DELETING) return recycle(old);
-        return quote(old.view()).thenCompose(terms -> stage(old, actor, true, terms))
-                .thenCompose(this::finish);
+        if (old.status() == IslandStatus.DELETING) return finish(old);
+        return sky.storageTransactions.run(old, com.aether.sky.api.IslandStorageParticipant.MutationKind.PURGE,
+                old.owner(), who -> false, staged -> discard(old, staged, actor)).thenCompose(this::finish);
+    }
+
+    private CompletableFuture<IslandData> discard(IslandData old, IslandData staged, @Nullable UUID actor) {
+        return quote(old.view()).thenCompose(terms -> {
+            var next = terms == null || terms.amount() == 0 ? staged.copy() : new Decision(actor, true, terms).stage(staged);
+            if (terms == null || terms.amount() == 0) {
+                next.meta().put(PURGE_ACTOR, actor == null ? "" : actor.toString());
+                next.transition(IslandStatus.DELETING);
+            }
+            return sky.repo.save(old, next, actor, null);
+        });
     }
 
     CompletableFuture<Void> abandon(IslandData data) {

@@ -138,6 +138,31 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
+    /** Drop a consumed step without reopening its parent or affecting an unrelated view. */
+    public boolean discardTop(UUID playerId, String expectedMenu) {
+        PlayerNav nav = findNav(playerId);
+        if (nav == null) return false;
+        NavFrame top;
+        synchronized (nav) {
+            top = nav.stack.peek();
+        }
+        return top != null && top.snapshot().menuId().equals(expectedMenu) && popTop(playerId, top);
+    }
+
+    /** Resume the current frame with its draft and page intact. Call on the viewer's entity thread. */
+    public boolean reopenTop(UUID playerId) {
+        PlayerNav nav = findNav(playerId);
+        if (nav == null) return false;
+        NavFrame frame;
+        synchronized (nav) {
+            frame = nav.stack.peek();
+            if (frame == null) return false;
+            ++nav.epoch;
+        }
+        runInTransition(playerId, frame.reopen());
+        return true;
+    }
+
     public boolean back(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
         PlayerNav nav = findNav(playerId);

@@ -1,0 +1,39 @@
+id: edit_buy
+mode: dialog
+title: '<gold><bold>${edit_buy}</bold></gold>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  details:
+    type: plain_message
+    display:
+      contents:
+        - '${edit-help}'
+        - '{form.problem}'
+      width: 320
+  fixed:
+    body:
+      - condition: '!{arg.multi}'
+        type: plain_message
+        display: { contents: ['${only-currency}'] }
+inputs:
+  currency:
+    source: 'shop:currencies'
+    inputs:
+      - condition: '{arg.multi}'
+        type: single_option
+        display: { label: '${currency}' }
+  price:
+    type: text
+    display:
+      label: '${unit}'
+      max-length: 24
+buttons:
+  submit:
+    display: { label: '<green>${save}</green>' }
+    actions: ['open: submit_edit_buy product={arg.product} currency={input.currency} fixed={arg.fixed} price={input.price}']
+exit-action:
+  display: { label: '<gray>${cancel}</gray>' }
+  actions: ['back']

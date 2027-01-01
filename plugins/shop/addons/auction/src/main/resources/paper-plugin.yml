@@ -1,0 +1,9 @@
+name: AetherShop-Auction
+version: '${version}'
+main: com.aether.shop.addon.auction.AuctionPlugin
+api-version: '26.3'
+folia-supported: true
+dependencies:
+  server:
+    AetherLib: { load: BEFORE, required: true, join-classpath: true }
+    AetherShop: { load: BEFORE, required: true, join-classpath: true }

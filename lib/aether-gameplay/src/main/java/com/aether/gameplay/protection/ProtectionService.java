@@ -1,5 +1,6 @@
 package com.aether.gameplay.protection;
 
+import com.aether.gameplay.common.EventProbe;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
@@ -109,9 +110,6 @@ public final class ProtectionService implements AutoCloseable {
         return new ProtectionService(true, Duration.ofMillis(500), 16_384, hub);
     }
 
-    /** Returns {@code true} on threads currently executing a synthetic {@link ProtectionProbe}. */
-    public static boolean isProbing() { return ProtectionProbe.isProbing(); }
-
     /** Registers a protection provider in deterministic priority order; closing the handle removes it. */
     public ResourceScope.Registration registerProvider(ProtectionProvider provider) {
         Objects.requireNonNull(provider, "provider");
@@ -219,7 +217,7 @@ public final class ProtectionService implements AutoCloseable {
             @Nullable Player onlinePlayer, UUID playerId, World world,
             int x, int y, int z, ProtectionAction action, Mode mode
     ) {
-        if (ProtectionProbe.isProbing()) return ProtectionVerdict.DEFAULT_ALLOW;
+        if (EventProbe.active()) return ProtectionVerdict.DEFAULT_ALLOW;
         ProtectionProvider first = null;
         ProtectionVerdict allowed = null;
         List<ProtectionProvider> extraAllows = null;

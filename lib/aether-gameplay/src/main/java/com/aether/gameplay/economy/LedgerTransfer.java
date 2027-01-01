@@ -2,6 +2,8 @@ package com.aether.gameplay.economy;
 
 import org.jspecify.annotations.Nullable;
 
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -44,6 +46,16 @@ public record LedgerTransfer(
             throw new IllegalArgumentException("LedgerTransfer must contain at least one leg");
         }
         legs = List.copyOf(legs);
+    }
+
+    /** 与持久回执使用同一口径，允许同一账户在一笔交易中多次出现。 */
+    public java.util.Map<TransferResult.BalanceKey, Long> deltas() {
+        var result = new Object2LongOpenHashMap<TransferResult.BalanceKey>();
+        for (var leg : legs) {
+            var key = new TransferResult.BalanceKey(leg.account(), leg.currency());
+            result.put(key, Math.addExact(result.getLong(key), leg.deltaMinor()));
+        }
+        return java.util.Map.copyOf(result);
     }
 
     public static LedgerTransfer mint(

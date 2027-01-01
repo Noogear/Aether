@@ -160,6 +160,7 @@ public final class MenuScreen {
         return this;
     }
     public MenuScreen onClose(@Nullable Consumer<Player> onClose) { this.closeHandler = onClose; return this; }
+    /** Handles a blocked lower click with the actual PlayerInventory index, including hotbar slots 0–8. */
     public MenuScreen onPlayerInventoryClick(@Nullable Consumer<MenuClick> handler) { this.playerInventoryClickHandler = handler; return this; }
     public MenuScreen onStagingOverflow(@Nullable BiConsumer<Player, List<ItemStack>> handler) { this.stagingOverflowHandler = handler; return this; }
 

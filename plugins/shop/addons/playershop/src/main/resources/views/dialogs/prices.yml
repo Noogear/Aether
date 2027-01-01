@@ -1,0 +1,41 @@
+id: prices
+mode: dialog
+title: '<gold><bold>${prices}</bold></gold>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  sample:
+    type: item
+    source: 'shop:sample'
+    per-page: 1
+    display: { width: 40, height: 40, show-tooltip: true }
+  details:
+    type: plain_message
+    display:
+      contents:
+        - '{trade.summary}'
+        - '{form.problem}'
+        - '${prices-note}'
+      width: 320
+inputs:
+  buy_price:
+    type: text
+    display:
+      label: '${buy}'
+      max-length: 24
+      initial: '{arg.buy_price}'
+  sell_price:
+    type: text
+    display:
+      label: '${sell}'
+      max-length: 24
+      initial: '{arg.sell_price}'
+buttons:
+  submit:
+    display: { label: '<green>${save}</green>' }
+    actions: ['open: edit shop={arg.shop} version={arg.version} buy_price={input.buy_price} sell_price={input.sell_price}']
+exit-action:
+  display: { label: '<gray>${back}</gray>' }
+  actions: ['open: back']
